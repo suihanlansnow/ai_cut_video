@@ -86,7 +86,8 @@ class OverviewScreen extends StatelessWidget {
               ),
               const SizedBox(width: 14),
               Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                Text('阶段 ${active.currentStage} / 10 · ${_stageName(active)}',
+                Text(
+                    '阶段 ${active.status == 'queued' ? 0 : (active.currentStage + 1).clamp(1, kStages.length)} / ${kStages.length} · ${_stageName(active)}',
                     style: T.mono(size: 13, weight: FontWeight.w600)),
                 const SizedBox(height: 3),
                 Text('素材 ${active.source}',
@@ -94,7 +95,12 @@ class OverviewScreen extends StatelessWidget {
               ]),
             ]),
             const SizedBox(height: 14),
-            ProgressTrack(value: active.currentStage / 10, color: T.info),
+            ProgressTrack(
+              value: active.status == 'queued'
+                  ? 0
+                  : (active.currentStage + 1) / kStages.length,
+              color: T.info,
+            ),
           ]),
         ),
       ] else
@@ -141,8 +147,9 @@ class OverviewScreen extends StatelessWidget {
   }
 
   String _stageName(JobItem job) {
-    if (job.currentStage <= 0) return '待开始';
-    final idx = (job.currentStage - 1).clamp(0, kStages.length - 1);
+    if (job.status == 'queued') return '待开始';
+    // current_stage 是 0 起的阶段索引（与后端 stages_advance 一致）
+    final idx = job.currentStage.clamp(0, kStages.length - 1);
     return kStages[idx].name;
   }
 }

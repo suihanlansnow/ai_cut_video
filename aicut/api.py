@@ -121,6 +121,12 @@ ENV_MAP = {
     "RENDER_FPS": "AICUT_RENDER_FPS",
     "RENDER_CRF": "AICUT_RENDER_CRF",
     "RENDER_PRESET": "AICUT_RENDER_PRESET",
+    "RENDER_ENCODER": "AICUT_RENDER_ENCODER",
+    "RENDER_NVENC_PRESET": "AICUT_RENDER_NVENC_PRESET",
+    "RENDER_NVENC_CQ": "AICUT_RENDER_NVENC_CQ",
+    "RENDER_CLIP_WORKERS": "AICUT_RENDER_CLIP_WORKERS",
+    "RENDER_FAST_CUTS": "AICUT_RENDER_FAST_CUTS",
+    "RENDER_PARALLEL_AV": "AICUT_RENDER_PARALLEL_AV",
     "RENDER_LOUDNESS_LUFS": "AICUT_RENDER_LUFS",
     "RENDER_HANDLE_MS": "AICUT_RENDER_HANDLE_MS",
 }
@@ -442,6 +448,9 @@ def _run_job(job_id: str, req: JobRequest) -> None:
         current = _store.job_get(job_id) or {}
         meta = dict(current.get("meta") or {})
         meta["错误"] = f"{type(exc).__name__}: {exc}"
+        for stage in _store.stages(job_id):
+            if stage["status"] == "run":
+                _store.stage_set(job_id, stage["stage_key"], "fail", stage.get("dur"))
         _store.job_patch(job_id, {"status": "failed", "meta": meta})
         with _lock:
             _jobs[job_id].update({"status": "failed", "error": meta["错误"]})
@@ -779,6 +788,13 @@ def repair_job(job_id: str, req: RepairRequest) -> Dict[str, Any]:
     updated, stats = understand.repair_descriptions(
         segments, desc_file, cfg, llm, tracer, req.threshold
     )
+    # 覆盖前留一份备份，供人工对比/回滚
+    try:
+        (run_dir / "descriptions.before_repair.json").write_text(
+            json.dumps(desc_file, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    except OSError:
+        pass
     (run_dir / "descriptions.json").write_text(
         json.dumps(updated, ensure_ascii=False, indent=2), encoding="utf-8"
     )

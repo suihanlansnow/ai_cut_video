@@ -80,6 +80,12 @@ DEFAULT_CONFIG: list[dict[str, Any]] = [
     {"key": "RENDER_LOUDNESS_LUFS", "group_name": "剪辑 / 渲染", "label": "响度 (LUFS)", "env": "RENDER_*", "type": "text", "value": "-14", "descr": "", "sort": 47},
     {"key": "RENDER_HANDLE_MS", "group_name": "剪辑 / 渲染", "label": "片段余量 (ms)", "env": "RENDER_*", "type": "text", "value": "150", "descr": "", "sort": 48},
     {"key": "RENDER_SIZE", "group_name": "剪辑 / 渲染", "label": "分辨率", "env": "RENDER_*", "type": "text", "value": "1080×1920", "descr": "竖屏默认", "sort": 49},
+    {"key": "RENDER_ENCODER", "group_name": "剪辑 / 渲染", "label": "视频编码器", "env": "RENDER_*", "type": "text", "value": "auto", "descr": "auto / libx264 / h264_nvenc", "sort": 50},
+    {"key": "RENDER_NVENC_PRESET", "group_name": "剪辑 / 渲染", "label": "NVENC 预设", "env": "RENDER_*", "type": "text", "value": "p4", "descr": "p1(最快) - p7(最慢)", "sort": 51},
+    {"key": "RENDER_NVENC_CQ", "group_name": "剪辑 / 渲染", "label": "NVENC CQ", "env": "RENDER_*", "type": "text", "value": "20", "descr": "越小画质越高", "sort": 52},
+    {"key": "RENDER_CLIP_WORKERS", "group_name": "剪辑 / 渲染", "label": "切片并行度", "env": "RENDER_*", "type": "text", "value": "4", "descr": "1 = 串行", "sort": 53},
+    {"key": "RENDER_FAST_CUTS", "group_name": "剪辑 / 渲染", "label": "快速拼接", "env": "RENDER_*", "type": "bool", "value": "false", "descr": "全部硬切 + concat 直拷（无转场）", "sort": 54},
+    {"key": "RENDER_PARALLEL_AV", "group_name": "剪辑 / 渲染", "label": "音视频并行拼接", "env": "RENDER_*", "type": "bool", "value": "true", "descr": "视频/音频分轨并行后封装", "sort": 55},
 ]
 
 SCHEMA = [

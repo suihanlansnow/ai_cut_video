@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 
 import '../data/api_client.dart';
 import '../data/database.dart';
@@ -48,6 +50,9 @@ class AppState extends ChangeNotifier {
   ToastMessage? toast;
   Timer? _toastTimer;
   Timer? _healthTimer;
+  Timer? _syncTimer;
+  bool _syncing = false;
+  bool _disposed = false;
 
   JobItem? get activeJob {
     for (final j in jobs) {
@@ -95,6 +100,8 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       unawaited(checkHealth());
       _healthTimer = Timer.periodic(const Duration(seconds: 12), (_) => checkHealth());
+      // 对进行中的作业轮询 /jobs/{id}，把后端进度合并回内存与本地库
+      _syncTimer = Timer.periodic(const Duration(seconds: 4), (_) => _syncInflight());
     } catch (e) {
       loading = false;
       fatal = '$e';
@@ -108,6 +115,7 @@ class AppState extends ChangeNotifier {
     config = await AppDb.config();
     stats = await AppDb.stats();
     _segments.clear();
+    notifyListeners();
   }
 
   Future<List<SegmentItem>> loadSegments(String sourceId) async {
@@ -144,6 +152,7 @@ class AppState extends ChangeNotifier {
   }
 
   void showToast(String text) {
+    if (_disposed) return;
     toast = ToastMessage(text);
     notifyListeners();
     _toastTimer?.cancel();
@@ -168,6 +177,8 @@ class AppState extends ChangeNotifier {
       targetDuration: targetDuration,
       ratio: ratio,
       mustInclude: mustInclude,
+      noEdit: noEdit,
+      narration: narration,
     );
 
     final id = (online?['job_id'] as String?) ??
@@ -199,9 +210,15 @@ class AppState extends ChangeNotifier {
       artifacts: const [],
     );
     jobs.insert(0, job);
-    await AppDb.saveJob(job);
+    if (online == null) {
+      // 后端不可达：只落本地记录，等待恢复后人工处理
+      await AppDb.saveJob(job);
+    } else {
+      // 后端已写库（共享 work/mixcut.db），这里不再整行写回，避免覆盖后端进度
+      Timer(const Duration(seconds: 2), () => _syncInflight());
+    }
     notifyListeners();
-    showToast('作业已提交 · $id');
+    showToast(online == null ? '后端未连接，已记录为本地作业' : '作业已提交 · $id');
     nav('job', id: id);
     return id;
   }
@@ -272,22 +289,236 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<int> repairDescriptions(JobItem job, List<int> indices) async {
-    var fixed = 0;
-    for (final i in indices) {
-      for (final d in job.descriptions) {
-        if (d.idx == i && d.coverage < 1.0) {
-          d.coverage = 1.0;
-          fixed++;
+  /// 在线修复：调用 `POST /jobs/{id}/repair`，成功后只回写 descriptions 列。
+  /// 返回修复条数；后端未连接或缺少产物返回 null（不做任何本地假修复）。
+  Future<int?> repairDescriptions(
+    JobItem job,
+    List<int> indices, {
+    double threshold = 0.7,
+  }) async {
+    final resp = await api.repair(job.id, threshold: threshold, indices: indices);
+    if (resp == null) return null;
+    final rows = resp['descriptions'];
+    if (rows is List) {
+      job.descriptions
+        ..clear()
+        ..addAll([
+          for (final r in rows)
+            DescriptionRow.fromJson((r as Map).cast<String, Object?>()),
+        ]);
+      await AppDb.saveJobDescriptions(job);
+    }
+    notifyListeners();
+    return (resp['fixed'] as num?)?.toInt() ?? 0;
+  }
+
+  /// 下载成片到 `<工程根>/work/exports/{run_id}.mp4`，并在资源管理器中定位。
+  Future<void> downloadOutput(JobItem job) async {
+    showToast('正在下载成片…');
+    final dir = Directory(await AppDb.exportsDir());
+    await dir.create(recursive: true);
+    final file = File(p.join(dir.path, '${job.id}.mp4'));
+    final ok = await api.downloadOutputTo(job.id, file.path);
+    if (!ok) {
+      if (file.existsSync()) file.deleteSync();
+      showToast('下载失败：后端未连接或成片不存在');
+      return;
+    }
+    showToast('已保存 · work/exports/${job.id}.mp4');
+    if (Platform.isWindows) {
+      await Process.run('explorer', ['/select,', file.path]);
+    }
+  }
+
+  /// 打开该作业的产物目录；目录不存在时给出提示。
+  Future<void> revealRunDir(JobItem job) async {
+    final runs = AppDb.projectRunsDir();
+    if (runs == null) {
+      showToast('未找到工程目录，无法定位产物');
+      return;
+    }
+    final dir = Directory(p.join(runs, job.id));
+    if (!dir.existsSync()) {
+      showToast('本机没有该作业的产物目录');
+      return;
+    }
+    if (Platform.isWindows) {
+      await Process.start('explorer', [dir.path]);
+    } else if (Platform.isMacOS) {
+      await Process.start('open', [dir.path]);
+    } else {
+      await Process.start('xdg-open', [dir.path]);
+    }
+  }
+
+  /// 拉取进行中作业的后端状态，合并到内存；终态时同步写回本地库。
+  Future<void> _syncInflight() async {
+    if (_disposed || _syncing || !apiOnline) return;
+    final pending = jobs
+        .where((j) =>
+            (j.status == 'queued' || j.status == 'running') &&
+            j.meta['模式'] == null)
+        .take(5)
+        .toList();
+    if (pending.isEmpty) return;
+    _syncing = true;
+    try {
+      var changed = false;
+      for (final job in pending) {
+        final remote = await api.job(job.id);
+        if (remote == null) continue;
+        if (!_applyRemote(job, remote)) continue;
+        changed = true;
+        if (job.status == 'completed' || job.status == 'failed') {
+          await AppDb.saveJob(job);
         }
       }
+      if (changed && !_disposed) notifyListeners();
+    } finally {
+      _syncing = false;
     }
-    if (fixed > 0) {
-      await AppDb.saveJobDescriptions(job);
-      notifyListeners();
-    }
-    return fixed;
   }
+
+  /// 把 `/jobs/{id}` 快照合并进内存对象，返回是否有变化。
+  bool _applyRemote(JobItem job, Map<String, dynamic> m) {
+    var changed = false;
+    final raw = '${m['status'] ?? job.status}';
+    final status = raw == 'success' ? 'completed' : raw;
+    if (status != job.status) {
+      job.status = status;
+      changed = true;
+    }
+
+    final e2e = (m['end_to_end'] as num?)?.toDouble();
+    if (e2e != null && e2e != job.endToEnd) {
+      job.endToEnd = e2e;
+      changed = true;
+    }
+    final degradations = (m['degradations'] as num?)?.toInt();
+    if (degradations != null && degradations != job.degradations) {
+      job.degradations = degradations;
+      changed = true;
+    }
+    final current = (m['current_stage'] as num?)?.toInt();
+    if (current != null && current != job.currentStage) {
+      job.currentStage = current;
+      changed = true;
+    }
+    final total = (m['timeline_total'] as num?)?.toDouble();
+    if (total != null && total != job.timelineTotal) {
+      job.timelineTotal = total;
+      changed = true;
+    }
+
+    final meta = m['meta'];
+    if (meta is Map) {
+      final next = <String, String>{
+        for (final e in meta.entries)
+          if (e.value != null) '${e.key}': '${e.value}',
+      };
+      if (!mapEquals(next, job.meta)) {
+        job.meta
+          ..clear()
+          ..addAll(next);
+        changed = true;
+      }
+    }
+
+    final output = m['output'];
+    if (output is Map) {
+      job.output = OutputInfo.fromJson(output.cast<String, Object?>());
+      changed = true;
+    }
+
+    final stages = m['stages'];
+    if (stages is List && stages.isNotEmpty) {
+      final next = [
+        for (final s in stages)
+          StageItem(
+            key: '${(s as Map)['stage_key'] ?? s['key']}',
+            status: '${s['status'] ?? 'pend'}',
+            dur: (s['dur'] as num?)?.toDouble(),
+          ),
+      ];
+      if (_stageSig(next) != _stageSig(job.stages)) {
+        job.stages
+          ..clear()
+          ..addAll(next);
+        changed = true;
+      }
+    }
+
+    final artifacts = m['artifacts'];
+    if (artifacts is List) {
+      final next = [
+        for (final a in artifacts)
+          ArtifactItem(
+            name: '${(a as Map)['name']}',
+            desc: '${a['desc'] ?? ''}',
+            isOutput: a['is_output'] == true,
+          ),
+      ];
+      final sig = next.map((a) => '${a.name}:${a.isOutput}').join('|');
+      final old = job.artifacts.map((a) => '${a.name}:${a.isOutput}').join('|');
+      if (sig != old) {
+        job.artifacts
+          ..clear()
+          ..addAll(next);
+        changed = true;
+      }
+    }
+
+    final descriptions = m['descriptions'];
+    if (descriptions is List && descriptions.isNotEmpty) {
+      final next = [
+        for (final d in descriptions)
+          DescriptionRow.fromJson((d as Map).cast<String, Object?>()),
+      ];
+      final sig =
+          next.map((d) => '${d.idx}:${d.coverage}:${d.summary}').join('|');
+      final old = job.descriptions
+          .map((d) => '${d.idx}:${d.coverage}:${d.summary}')
+          .join('|');
+      if (sig != old) {
+        job.descriptions
+          ..clear()
+          ..addAll(next);
+        changed = true;
+      }
+    }
+
+    final timeline = m['timeline'];
+    if (timeline is List && timeline.isNotEmpty) {
+      final next = [
+        for (final t in timeline)
+          TimelineBlock.fromJson((t as Map).cast<String, Object?>()),
+      ];
+      if (next.length != job.timeline.length) {
+        job.timeline
+          ..clear()
+          ..addAll(next);
+        changed = true;
+      }
+    }
+
+    final trace = m['trace'];
+    if (trace is List && trace.isNotEmpty) {
+      final next = [
+        for (final t in trace)
+          TraceSpanItem.fromJson((t as Map).cast<String, Object?>()),
+      ];
+      if (next.length != job.trace.length) {
+        job.trace
+          ..clear()
+          ..addAll(next);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  String _stageSig(List<StageItem> stages) =>
+      stages.map((s) => '${s.key}:${s.status}:${s.dur}').join('|');
 
   Future<void> setApiBase(String value) async {
     apiBase = value.trim();
@@ -306,8 +537,10 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _toastTimer?.cancel();
     _healthTimer?.cancel();
+    _syncTimer?.cancel();
     super.dispose();
   }
 }

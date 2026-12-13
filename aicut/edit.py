@@ -74,6 +74,87 @@ REPAIR_BLOCK = """
 {previous}
 """
 
+# 交给 Ollama 的 JSON Schema：由语法约束保证字段结构，减少整段重试
+OUTLINE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "narrative_arc": {"type": "string"},
+        "beats": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "beat_id": {"type": "string"},
+                    "beat_name": {"type": "string"},
+                    "narrative_function": {"type": "string"},
+                    "duration_budget": {"type": "array", "items": {"type": "number"}},
+                    "content_requirement": {"type": "string"},
+                    "recall_query": {"type": "string"},
+                    "fallback_query": {"type": "string"},
+                    "hard_filter": {
+                        "type": "object",
+                        "properties": {
+                            "min_duration": {"type": "number"},
+                            "max_duration": {"type": "number"},
+                            "min_emotion": {"type": "number"},
+                        },
+                    },
+                    "carry_in": {"type": "string"},
+                    "carry_out": {"type": "string"},
+                    "transition_out": {"type": "string"},
+                    "required": {"type": "boolean"},
+                    "status": {"type": "string"},
+                },
+                "required": ["beat_id", "duration_budget", "recall_query", "content_requirement"],
+            },
+        },
+    },
+    "required": ["narrative_arc", "beats"],
+}
+
+TIMELINE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "timeline": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "beat_id": {"type": "string"},
+                    "block_id": {"type": "string"},
+                    "segment_id": {"type": "string"},
+                    "src_in": {"type": "number"},
+                    "src_out": {"type": "number"},
+                    "duration": {"type": "number"},
+                    "trim_reason": {"type": "string"},
+                    "transition_in": {
+                        "type": "object",
+                        "properties": {
+                            "type": {"type": "string"},
+                            "frames": {"type": "integer"},
+                        },
+                        "required": ["type"],
+                    },
+                    "audio": {
+                        "type": "object",
+                        "properties": {
+                            "voice_gain_db": {"type": "number"},
+                            "amb_fade_ms": {"type": "integer"},
+                            "bgm_align": {"type": "string"},
+                        },
+                    },
+                    "carry_check": {"type": "string"},
+                },
+                "required": ["beat_id", "block_id", "src_in", "src_out", "duration"],
+            },
+        },
+        "total_duration": {"type": "number"},
+        "gap_notes": {"type": "array", "items": {"type": "string"}},
+        "self_check": {"type": "string"},
+    },
+    "required": ["timeline", "total_duration"],
+}
+
 
 # ---------------------------------------------------------------- 主线
 def build_outline(
@@ -110,10 +191,11 @@ def build_outline(
     )
 
     outline: dict[str, Any] = {}
-    best_partial: dict[str, Any] | None = None
-    best_issues: list[str] = []
     last_error = ""
     if llm.available():
+        # 大纲用 7b；先把 3b 从显存释放，8GB 卡上两者共存会把 7b 的一层挤到 CPU
+        if llm.resolve_model(cfg.llm.model_outline) != cfg.llm.model:
+            llm.release(cfg.llm.model)
         for attempt in range(2):
             try:
                 data = llm.chat_json(
@@ -124,6 +206,7 @@ def build_outline(
                     temperature=0.2,
                     num_predict=1200,
                     model=cfg.llm.model_outline,
+                    schema=OUTLINE_SCHEMA,
                 )
                 # 保留模型原始输出，便于追溯"模型给的主线"和"程序修过的主线"差在哪
                 (tracer.run_dir / f"outline_attempt{attempt + 1}_raw.json").write_text(
@@ -142,20 +225,16 @@ def build_outline(
                 if not soft:
                     outline = data
                     break
-                # 结构可用但主线描述有瑕疵：留给程序化修正，不整条丢弃
-                last_error = "；".join(soft)
-                best_partial, best_issues = data, soft
-                tracer.log("主线存在瑕疵", issues=soft)
+                # 结构可用、只是主线描述有瑕疵：交给程序化修正，不再整段重试浪费一次 7b 调用
+                tracer.log("主线存在可修正瑕疵", issues=soft)
+                outline = data
+                break
             except LLMUnavailable as exc:
                 tracer.degrade("outline", f"主线生成失败：{exc}")
                 break
     if not outline:
-        if best_partial is not None:
-            outline = best_partial
-            tracer.degrade("outline", "模型主线已程序化修正：" + "；".join(best_issues))
-        else:
-            outline = fallback_outline(segments, target_s)
-            tracer.degrade("outline", "使用规则兜底主线")
+        outline = fallback_outline(segments, target_s)
+        tracer.degrade("outline", "使用规则兜底主线")
 
     _diversify_queries(outline, segments, descriptions)
     _ensure_arc(outline)
@@ -544,6 +623,7 @@ def build_timeline(
                     name=f"timeline_attempt{attempt + 1}",
                     temperature=0.1,
                     num_predict=1600,
+                    schema=TIMELINE_SCHEMA,
                 )
                 data = _snap_cut_points(data, catalog)
                 raw = json.dumps(data, ensure_ascii=False)
@@ -568,7 +648,15 @@ def build_timeline(
 
     if not timeline:
         tracer.degrade("timeline", "使用贪心兜底时间轴")
-        timeline = greedy_timeline(outline, candidates, target_s, cfg)
+        timeline = greedy_timeline(outline, candidates, target_s, cfg, catalog)
+        by_id = {c["block_id"]: c for c in catalog}
+        effective = float(timeline.get("total_duration") or 0) - _estimate_overlap(
+            timeline.get("timeline") or [], by_id, cfg.render.fps
+        )
+        if effective < target_s * 0.9:
+            tracer.degrade(
+                "timeline", f"兜底成片 {effective:.1f}s 明显低于目标 {target_s:.0f}s（可用素材不足）"
+            )
 
     with tracer.span("timeline_validate", "final_check", budget_s=5) as sp:
         sp.attrs["errors"] = validate_timeline(timeline, catalog, outline, target_s, cfg, must_include)
@@ -864,24 +952,20 @@ def autofix_timeline(
     # 按时长再做一次全局补齐，避免素材池偏窄导致成片过短
     if total < limit_lo:
         last_beat = outline.get("beats", [{}])[-1].get("beat_id", "proof") if outline.get("beats") else "proof"
-        pool: list[dict[str, Any]] = []
-        seen_extra: set[str] = set()
-        for items in candidates.values():
-            for c in items:
-                if c["block_id"] not in seen_extra:
-                    seen_extra.add(c["block_id"])
-                    pool.append(c)
-        pool.sort(key=lambda x: x.get("recall_score", 0.0), reverse=True)
+        pool = _fill_pool(candidates, catalog)
         for cand in pool:
-            if total >= target_s * 0.95:
+            if total >= target_s * 0.99:
                 break
-            if cand["block_id"] in used or total + cand["duration"] > limit_hi:
+            if cand["block_id"] in used:
                 continue
             if not _fits_streak(final, by_id, cand, cfg.edit.same_source_streak_s):
                 continue
-            final.append(_greedy_item(last_beat, cand, "cut"))
+            item = _fill_item(last_beat, cand, target_s - total)
+            if item is None or total + item["duration"] > limit_hi:
+                continue
+            final.append(item)
             used.add(cand["block_id"])
-            total += cand["duration"]
+            total += item["duration"]
     # 按关系确定转场（不采用小模型照抄的默认值）：同源 cut，邻近不同段 match_cut，
     # 跨度大的段落 dissolve，收尾 fade
     for idx, item in enumerate(final):
@@ -925,13 +1009,57 @@ def autofix_timeline(
     return data
 
 
+def _fill_pool(
+    candidates: dict[str, list[dict[str, Any]]],
+    catalog: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """补时长候选池：先用各拍候选（按相关性），再用全量 catalog 兜底。"""
+    pool: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for items in candidates.values():
+        for c in sorted(items, key=lambda x: x.get("recall_score", 0.0), reverse=True):
+            if c["block_id"] not in seen:
+                seen.add(c["block_id"])
+                pool.append(c)
+    extra = [c for c in catalog if c["block_id"] not in seen]
+    extra.sort(
+        key=lambda c: (c.get("hook_score", 0.0), c.get("emotion_intensity", 0.0), c["duration"]),
+        reverse=True,
+    )
+    pool.extend(extra)
+    return pool
+
+
+def _fill_item(
+    beat_id: str,
+    cand: dict[str, Any],
+    need_s: float,
+) -> dict[str, Any] | None:
+    """整块放得下就用整块；否则按合法切点裁到接近剩余缺口。"""
+    if need_s >= cand["duration"] - 0.05:
+        return _greedy_item(beat_id, cand, "cut")
+    points = [
+        p
+        for p in cand["cut_points"]
+        if cand["start"] + 0.8 <= p <= cand["start"] + need_s + 0.08
+    ]
+    if not points:
+        return None
+    item = _greedy_item(beat_id, cand, "cut")
+    item["src_out"] = max(points)
+    item["duration"] = round(item["src_out"] - cand["start"], 3)
+    item["trim_reason"] = "兜底裁剪"
+    return item
+
+
 def greedy_timeline(
     outline: dict[str, Any],
     candidates: dict[str, list[dict[str, Any]]],
     target_s: float,
     cfg: Config,
+    catalog: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """规则兜底：按拍顺序取候选块，每拍填到时长预算上限，不足时再全局补块。"""
+    """规则兜底：按拍顺序取候选块，每拍填到时长预算上限，不足时用全量素材补到目标时长。"""
     used: set[str] = set()
     timeline: list[dict[str, Any]] = []
     gap_notes: list[str] = []
@@ -992,26 +1120,45 @@ def greedy_timeline(
             gap_notes.append(f"{bid} 无可用候选")
 
     # 素材仍有剩余时补到目标时长附近，避免成片过短
-    if total < target_s * 0.9:
-        pool = []
-        seen: set[str] = set()
-        for items in candidates.values():
-            for c in items:
-                if c["block_id"] not in seen:
-                    seen.add(c["block_id"])
-                    pool.append(c)
-        pool.sort(key=lambda x: x.get("recall_score", 0.0), reverse=True)
+    # 优先补给没素材的拍，再给最后一拍；候选不足时用全量 catalog 兜底
+    if total < target_s * 0.98:
+        gap_beats = [
+            beat.get("beat_id", "beat")
+            for beat in outline.get("beats", [])
+            if status.get(beat.get("beat_id", "beat")) == "gap"
+        ]
+        pool = _fill_pool(candidates, catalog or [])
         for cand in pool:
-            if total >= target_s * 0.95:
+            if total >= target_s * 0.99:
                 break
-            if cand["block_id"] in used or total + cand["duration"] > limit_hi:
+            if cand["block_id"] in used:
                 continue
-            if not _accept(cand["segment_id"], cand["duration"]):
+            bid = gap_beats[0] if gap_beats else last_beat
+            item = _fill_item(bid, cand, target_s - total)
+            if item is None or total + item["duration"] > limit_hi:
                 continue
-            timeline.append(_greedy_item(last_beat, cand, "cut"))
+            if bid == "hook" and item["duration"] > cfg.edit.hook_max_s:
+                points = [
+                    p
+                    for p in cand["cut_points"]
+                    if cand["start"] + 0.8 <= p <= cand["start"] + cfg.edit.hook_max_s + 0.05
+                ]
+                if not points:
+                    continue
+                item["src_out"] = max(points)
+                item["duration"] = round(item["src_out"] - cand["start"], 3)
+            if not _accept(cand["segment_id"], item["duration"]):
+                continue
+            timeline.append(item)
             used.add(cand["block_id"])
-            total += cand["duration"]
-            status[last_beat] = "ok"
+            total += item["duration"]
+            if gap_beats:
+                gap_beats.pop(0)
+    # 依据最终时间轴重算拍状态，避免补块后仍标 gap
+    for beat in outline.get("beats", []):
+        bid = beat.get("beat_id", "beat")
+        status[bid] = "ok" if any(i.get("beat_id") == bid for i in timeline) else "gap"
+    gap_notes = [f"{bid} 无可用候选" for bid, st in status.items() if st == "gap"]
     return {
         "timeline": timeline,
         "total_duration": round(sum(i["duration"] for i in timeline), 2),

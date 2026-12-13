@@ -313,7 +313,7 @@ flutter run -d windows        # 或 -d <android 设备>
 | 健康探活 | `GET /health`（12s 轮询，侧边栏显示 Ollama / faster-whisper / 作业服务三盏灯） | 标记「本地模式」 |
 | 新建作业 | `POST /jobs` 真实提交，回填 run_id | 写入本地 `jobs` 表，`meta` 记录「模式：本地记录」 |
 | 作业详情 | `GET /jobs/{id}`、`/stages`、`/descriptions`、`/timeline`、`/trace`、`/stats` | 读 SQLite 快照 |
-| 描述修复 | `POST /jobs/{id}/repair` 在线重写不达标分段 | 界面也可只做本地标记 |
+| 描述修复 | `POST /jobs/{id}/repair` 在线重写不达标分段，覆盖前备份 `descriptions.before_repair.json` | 修复页直接调用，失败时提示原因 |
 
 ### SQLite 设计
 

@@ -42,6 +42,7 @@ class _RepairScreenState extends State<RepairScreen> {
   Future<void> _run() async {
     final selected = _candidates.where((c) => _selected.contains(_key(c))).toList();
     var fixed = 0;
+    var failed = 0;
     final byJob = <String, List<int>>{};
     for (final c in selected) {
       byJob.putIfAbsent(c.job.id, () => []).add(c.desc.idx);
@@ -49,14 +50,27 @@ class _RepairScreenState extends State<RepairScreen> {
     for (final e in byJob.entries) {
       final job = widget.state.jobById(e.key);
       if (job == null) continue;
-      fixed += await widget.state.repairDescriptions(job, e.value);
+      final n = await widget.state.repairDescriptions(
+        job,
+        e.value,
+        threshold: _threshold,
+      );
+      if (n == null) {
+        failed++;
+      } else {
+        fixed += n;
+      }
     }
     if (!mounted) return;
     setState(() {
       _selected.clear();
       _fixedCount = fixed;
     });
-    widget.state.showToast('已重写 $fixed 处分段描述（本地记录）');
+    widget.state.showToast(
+      failed == 0
+          ? '已重写 $fixed 处分段描述'
+          : '失败 $failed 个作业：后端未连接或缺少该作业产物',
+    );
   }
 
   @override

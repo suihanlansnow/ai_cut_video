@@ -70,6 +70,19 @@ class LLMClient:
         except Exception as exc:  # noqa: BLE001
             self.tracer.degrade("llm_warmup", f"预热失败：{exc}")
 
+    def release(self, model: str) -> None:
+        """释放指定模型的显存；用于切换 3b/7b 前避免两者同时驻留导致层被挤到 CPU。"""
+        if not self.cfg.enabled or not model:
+            return
+        try:
+            self._client.post(
+                f"{self.cfg.host}/api/generate",
+                json={"model": model, "keep_alive": 0},
+                timeout=15.0,
+            )
+        except Exception:  # noqa: BLE001 - 释放失败不影响主流程
+            pass
+
     def unload(self) -> None:
         """让本地服务立即释放权重显存（keep_alive=0），保证 ASR 能独占显卡。"""
         if not self.cfg.enabled:
@@ -111,6 +124,7 @@ class LLMClient:
         num_predict: int | None = None,
         attempts: int = 2,
         model: str | None = None,
+        schema: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if not self.available():
             raise LLMUnavailable("本地大模型不可用")
@@ -131,6 +145,7 @@ class LLMClient:
                     num_predict=num_predict,
                     attempt=i + 1,
                     model=resolved,
+                    schema=schema,
                 )
                 data = _parse_json(text)
                 if data is not None:
@@ -155,6 +170,7 @@ class LLMClient:
         num_predict: int | None = None,
         attempt: int = 1,
         model: str | None = None,
+        schema: dict[str, Any] | None = None,
     ) -> tuple[str, dict[str, Any]]:
         model_name = model or self.cfg.model
         payload: dict[str, Any] = {
@@ -169,7 +185,8 @@ class LLMClient:
             },
         }
         if json_mode:
-            payload["format"] = "json"
+            # 传 schema 时由 Ollama 的语法约束保证输出结构；否则退回普通 JSON 模式
+            payload["format"] = schema or "json"
 
         with self.tracer.span(
             stage,
@@ -177,11 +194,17 @@ class LLMClient:
             model=model_name,
             attempt=attempt,
             json_mode=json_mode,
+            structured=bool(schema),
             prompt_chars=sum(len(m.get("content", "")) for m in messages),
             budget_s=self.cfg.timeout_s,
         ) as sp:
             started = time.perf_counter()
             resp = self._client.post(f"{self.cfg.host}/api/chat", json=payload)
+            # 旧版 Ollama 不支持 JSON Schema 时退回普通 JSON 模式，避免整条链路失败
+            if resp.status_code == 400 and schema:
+                self.tracer.log("结构化输出不受支持，回退 JSON 模式", status=resp.status_code)
+                payload["format"] = "json"
+                resp = self._client.post(f"{self.cfg.host}/api/chat", json=payload)
             resp.raise_for_status()
             body = resp.json()
             elapsed_ms = (time.perf_counter() - started) * 1000

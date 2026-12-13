@@ -9,12 +9,12 @@ env/
 .mypy_cache/
 .ruff_cache/
 
-# ---- 运行产物（体积大，不入库）----
-runs/
-work/
-downloads/
-models/
-data/
+# ---- 运行产物（体积大，不入库；仅匹配仓库根目录）----
+/runs/
+/work/
+/downloads/
+/models/
+/data/
 
 # ---- 媒体文件 ----
 *.mp4
@@ -42,6 +42,8 @@ data/
 !docs/**/*.png
 !docs/**/*.jpg
 !res/**/*.png
+!app/android/**/*.png
+!app/assets/**/*.png
 
 # ---- 其它 ----
 .screenshots/

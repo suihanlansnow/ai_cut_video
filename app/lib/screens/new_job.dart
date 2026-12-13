@@ -151,7 +151,7 @@ class _NewJobScreenState extends State<NewJobScreen> {
             _CheckRow(
               value: _narration,
               enabled: !_noEdit,
-              label: '生成旁白配音（edge-tts，可选）· 默认无人声',
+              label: '生成旁白配音（edge-tts，可选）· 后端暂未启用，仅记录标记',
               onChanged: (v) => setState(() => _narration = v),
             ),
             const SizedBox(height: 14),

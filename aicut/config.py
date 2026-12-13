@@ -105,6 +105,16 @@ class RenderConfig:
     fps: int = field(default_factory=lambda: _env_int("RENDER_FPS", 30))
     crf: int = field(default_factory=lambda: _env_int("RENDER_CRF", 20))
     preset: str = field(default_factory=lambda: _env_str("RENDER_PRESET", "veryfast"))
+    # auto：有 NVENC 就用硬件编码，否则退回 libx264；也可强制指定
+    encoder: str = field(default_factory=lambda: _env_str("RENDER_ENCODER", "auto"))
+    nvenc_preset: str = field(default_factory=lambda: _env_str("RENDER_NVENC_PRESET", "p4"))
+    nvenc_cq: int = field(default_factory=lambda: _env_int("RENDER_NVENC_CQ", 20))
+    # 切片并行度：各片段相互独立，并行可显著缩短裁切阶段；1 表示串行
+    clip_workers: int = field(default_factory=lambda: _env_int("RENDER_CLIP_WORKERS", 4))
+    # 强制全部硬切并直接 concat 拷贝：拼接最快，但会丢失转场与逐段淡入淡出
+    fast_cuts: bool = field(default_factory=lambda: _env_bool("RENDER_FAST_CUTS", False))
+    # 视频与音频分两条 ffmpeg 并行处理，再无损封装；关闭则退回单进程拼接
+    parallel_av: bool = field(default_factory=lambda: _env_bool("RENDER_PARALLEL_AV", True))
     loudness_lufs: float = field(default_factory=lambda: _env_float("RENDER_LUFS", -14.0))
     handle_ms: int = field(default_factory=lambda: _env_int("RENDER_HANDLE_MS", 150))
     audio_rate: int = 48000

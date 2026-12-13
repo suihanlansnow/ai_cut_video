@@ -255,7 +255,7 @@ class JobDetailScreen extends StatelessWidget {
                       label: '下载',
                       dense: true,
                       kind: 'secondary',
-                      onTap: () => state.showToast('成片路径：runs/${job.id}/output.mp4'),
+                      onTap: () => state.downloadOutput(job),
                     ),
                 ]),
               ),
@@ -322,7 +322,7 @@ class JobDetailScreen extends StatelessWidget {
           label: '打开输出目录',
           kind: 'secondary',
           dense: true,
-          onTap: () => state.showToast('runs/${job.id}/output.mp4'),
+          onTap: () => state.revealRunDir(job),
         ),
       ]),
     );

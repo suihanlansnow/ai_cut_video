@@ -467,7 +467,7 @@ depth = parent_span_id 链深度      (根 span 为 0)
 { "fixed": 2, "remaining": 0, "descriptions": [ { "idx": 3, "coverage": 1.0 } ] }
 ```
 
-客户端当前只在本地把 `coverage` 置 1 并提示「需后端重跑」；接入本接口后可改为在线修复。
+客户端修复页已直接调用本接口，并在覆盖前把原描述备份为 `descriptions.before_repair.json`；后端未连接或缺少该作业产物时只提示失败原因，不再本地改写 `coverage`。
 
 ---
 
