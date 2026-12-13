@@ -1,0 +1,2249 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>混剪台 · AI 智能混剪控制台</title>
+  <style>
+    :root {
+      --bg: oklch(98% 0.005 250);
+      --surface: oklch(100% 0 0);
+      --fg: oklch(22% 0.02 240);
+      --muted: oklch(50% 0.018 240);
+      --faint: oklch(66% 0.015 240);
+      --border: oklch(90% 0.008 240);
+      --border-strong: oklch(84% 0.01 240);
+      --accent: oklch(58% 0.16 145);
+      --accent-strong: oklch(45% 0.15 145);
+      --on-accent: oklch(99% 0 0);
+      --accent-soft: color-mix(in oklch, var(--accent) 12%, transparent);
+      --success: oklch(46% 0.15 145);
+      --success-soft: color-mix(in oklch, var(--success) 13%, transparent);
+      --warn: oklch(52% 0.13 65);
+      --warn-soft: color-mix(in oklch, var(--warn) 15%, transparent);
+      --danger: oklch(50% 0.19 25);
+      --danger-soft: color-mix(in oklch, var(--danger) 12%, transparent);
+      --info: oklch(50% 0.12 250);
+      --info-soft: color-mix(in oklch, var(--info) 12%, transparent);
+      --fg-soft: color-mix(in oklch, var(--fg) 5%, transparent);
+      --dark: oklch(20% 0.015 250);
+      --dark-2: oklch(24% 0.015 250);
+
+      --font-body: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', system-ui, sans-serif;
+      --font-mono: 'JetBrains Mono', 'IBM Plex Mono', ui-monospace, Menlo, Consolas, monospace;
+
+      --radius: 8px;
+      --radius-lg: 12px;
+      --sidebar-w: 236px;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: var(--font-body);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+    a { color: inherit; text-decoration: none; }
+    button { font: inherit; cursor: pointer; color: inherit; background: none; border: none; }
+    h1, h2, h3, h4, p { margin: 0; }
+    input, select, textarea { font: inherit; color: inherit; }
+    ::selection { background: var(--accent-soft); }
+
+    .mono { font-family: var(--font-mono); }
+    .num { font-variant-numeric: tabular-nums; }
+    .muted { color: var(--muted); }
+    .faint { color: var(--faint); }
+    .accent { color: var(--accent-strong); }
+
+    /* ─── app shell ─────────────────────────────────────────────── */
+    .app { display: grid; grid-template-columns: var(--sidebar-w) 1fr; min-height: 100vh; }
+
+    /* ─── sidebar ───────────────────────────────────────────────── */
+    .sidebar {
+      position: sticky; top: 0; height: 100vh;
+      display: flex; flex-direction: column;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      padding: 18px 14px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; padding: 6px 8px 18px; }
+    .brand-mark {
+      width: 30px; height: 30px; border-radius: 7px;
+      background: var(--accent-strong); color: var(--on-accent);
+      display: grid; place-items: center; flex: none;
+    }
+    .brand-mark svg { width: 17px; height: 17px; }
+    .brand-name { font-weight: 650; font-size: 15px; letter-spacing: -0.01em; line-height: 1.2; }
+    .brand-sub { font-family: var(--font-mono); font-size: 10px; color: var(--faint); letter-spacing: 0.06em; }
+
+    .nav-group { margin-top: 6px; }
+    .nav-label {
+      font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.09em;
+      text-transform: uppercase; color: var(--faint); padding: 12px 10px 6px;
+    }
+    .nav-item {
+      display: flex; align-items: center; gap: 10px;
+      padding: 8px 10px; border-radius: var(--radius);
+      font-size: 13.5px; color: var(--muted); font-weight: 500;
+      transition: background 0.12s, color 0.12s;
+    }
+    .nav-item:hover { background: var(--fg-soft); color: var(--fg); }
+    .nav-item.active { background: var(--accent-soft); color: var(--accent-strong); }
+    .nav-item svg { width: 16px; height: 16px; flex: none; }
+    .nav-item .nav-badge { margin-left: auto; font-family: var(--font-mono); font-size: 11px; color: var(--faint); }
+    .nav-item.active .nav-badge { color: var(--accent-strong); }
+    .nav-live { width: 7px; height: 7px; border-radius: 50%; background: var(--success); margin-left: auto; flex: none; animation: pulse 1.6s ease-in-out infinite; }
+    .nav-live + .nav-badge { margin-left: 6px; }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+    .sidebar-foot { margin-top: auto; border-top: 1px solid var(--border); padding-top: 14px; }
+    .health { display: flex; flex-direction: column; gap: 7px; padding: 0 6px; }
+    .health-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+    .health-row .hname { color: var(--fg); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+    .dot.ok { background: var(--success); }
+    .dot.warn { background: var(--warn); }
+    .dot.off { background: var(--faint); }
+    .sidebar-version { padding: 12px 6px 0; font-family: var(--font-mono); font-size: 11px; color: var(--faint); }
+
+    /* ─── main column ───────────────────────────────────────────── */
+    .main { min-width: 0; display: flex; flex-direction: column; }
+    .topbar {
+      position: sticky; top: 0; z-index: 20;
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      padding: 14px 28px;
+      background: color-mix(in oklch, var(--bg) 88%, transparent);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-title { font-size: 17px; font-weight: 650; letter-spacing: -0.01em; }
+    .topbar-sub { font-size: 12px; color: var(--muted); margin-top: 1px; }
+    .topbar-actions { display: flex; align-items: center; gap: 10px; }
+    .crumb { font-family: var(--font-mono); font-size: 11px; color: var(--faint); }
+
+    .content { padding: 24px 28px 56px; max-width: 1240px; width: 100%; }
+    .view { animation: fade .22s ease; }
+    @keyframes fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+    /* ─── buttons ───────────────────────────────────────────────── */
+    .btn {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 8px 14px; border-radius: var(--radius);
+      font-size: 13.5px; font-weight: 550;
+      border: 1px solid transparent;
+      transition: background 0.12s, border-color 0.12s, transform 0.05s;
+    }
+    .btn:active { transform: translateY(1px); }
+    .btn svg { width: 15px; height: 15px; }
+    .btn-primary { background: var(--accent-strong); color: var(--on-accent); }
+    .btn-primary:hover { background: color-mix(in oklch, var(--accent-strong) 88%, black); }
+    .btn-secondary { background: var(--surface); color: var(--fg); border-color: var(--border-strong); }
+    .btn-secondary:hover { border-color: var(--fg); }
+    .btn-ghost { color: var(--muted); border-color: transparent; }
+    .btn-ghost:hover { color: var(--fg); background: var(--fg-soft); }
+    .btn-danger { background: var(--danger); color: oklch(99% 0 0); }
+    .btn:focus-visible, .nav-item:focus-visible, .tab:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, .endpoint:focus-visible {
+      outline: 2px solid var(--accent-strong); outline-offset: 2px;
+    }
+    .btn[disabled] { opacity: 0.45; cursor: not-allowed; }
+
+    /* ─── cards / panels ────────────────────────────────────────── */
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); }
+    .card-pad { padding: 20px; }
+    .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--border); }
+    .card-title { font-size: 13px; font-weight: 650; }
+    .card-title .sub { font-family: var(--font-mono); font-size: 11px; color: var(--faint); font-weight: 400; margin-left: 8px; }
+
+    /* ─── pills / badges ────────────────────────────────────────── */
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 2px 9px; border-radius: 999px;
+      font-size: 12px; font-weight: 550; line-height: 1.7;
+    }
+    .pill .dot { width: 6px; height: 6px; }
+    .pill-ok     { background: var(--success-soft); color: var(--success); }
+    .pill-run    { background: var(--info-soft); color: var(--info); }
+    .pill-warn   { background: var(--warn-soft); color: var(--warn); }
+    .pill-danger { background: var(--danger-soft); color: var(--danger); }
+    .pill-muted  { background: var(--fg-soft); color: var(--muted); }
+    .pill-accent { background: var(--accent-soft); color: var(--accent-strong); }
+
+    .badge {
+      display: inline-block; padding: 1px 6px; border-radius: 5px;
+      font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.02em;
+      background: var(--fg-soft); color: var(--muted); border: 1px solid var(--border);
+    }
+    .badge.over { background: var(--danger-soft); color: var(--danger); border-color: transparent; }
+    .badge.rule { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
+
+    .method {
+      font-family: var(--font-mono); font-size: 11px; font-weight: 650;
+      padding: 2px 7px; border-radius: 5px; letter-spacing: 0.03em;
+    }
+    .method.get    { background: var(--info-soft); color: var(--info); }
+    .method.post   { background: var(--accent-soft); color: var(--accent-strong); }
+
+    /* ─── KPI grid ──────────────────────────────────────────────── */
+    .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+    .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 16px 18px; }
+    .kpi-label { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+    .kpi-value { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 28px; font-weight: 650; letter-spacing: -0.02em; margin-top: 8px; line-height: 1; }
+    .kpi-value .u { font-size: 14px; color: var(--muted); font-weight: 500; margin-left: 3px; }
+    .kpi-foot { font-size: 11px; color: var(--faint); margin-top: 8px; font-family: var(--font-mono); }
+
+    /* ─── section heading ───────────────────────────────────────── */
+    .sec-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin: 26px 0 12px; }
+    .sec-title { font-size: 14px; font-weight: 650; }
+    .sec-link { font-size: 12.5px; color: var(--accent-strong); font-weight: 550; display: inline-flex; align-items: center; gap: 4px; }
+    .sec-link:hover { text-decoration: underline; }
+
+    /* ─── data table ────────────────────────────────────────────── */
+    table.ds { width: 100%; border-collapse: collapse; font-size: 13px; }
+    table.ds th {
+      text-align: left; font-weight: 500; color: var(--faint);
+      font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.05em; text-transform: uppercase;
+      padding: 9px 14px; border-bottom: 1px solid var(--border-strong);
+      white-space: nowrap;
+    }
+    table.ds td { padding: 11px 14px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    table.ds tbody tr { transition: background 0.1s; }
+    table.ds tbody tr:hover { background: var(--fg-soft); }
+    table.ds tbody tr:last-child td { border-bottom: none; }
+    table.ds .r { text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+    table.ds .c { text-align: center; }
+    .idcell { font-family: var(--font-mono); font-size: 12.5px; color: var(--fg); }
+    .idcell:hover { color: var(--accent-strong); text-decoration: underline; cursor: pointer; }
+
+    /* ─── forms ─────────────────────────────────────────────────── */
+    .field { display: flex; flex-direction: column; gap: 6px; }
+    .field > label { font-size: 12.5px; font-weight: 550; }
+    .field .hint { font-size: 11.5px; color: var(--faint); }
+    .input, .select, .textarea {
+      width: 100%; padding: 9px 12px;
+      border: 1px solid var(--border-strong); border-radius: var(--radius);
+      background: var(--surface); font-size: 13.5px; line-height: 1.5;
+      transition: border-color 0.12s, box-shadow 0.12s;
+    }
+    .input:focus, .select:focus, .textarea:focus { border-color: var(--accent-strong); box-shadow: 0 0 0 3px var(--accent-soft); outline: none; }
+    .textarea { min-height: 88px; resize: vertical; }
+    .input.invalid { border-color: var(--danger); }
+    .err { font-size: 12px; color: var(--danger); display: flex; align-items: center; gap: 5px; }
+
+    /* ─── pipeline stages ───────────────────────────────────────── */
+    .stage { display: grid; grid-template-columns: 34px 1fr 130px 90px; gap: 14px; align-items: center; padding: 13px 16px; border-bottom: 1px solid var(--border); }
+    .stage:last-child { border-bottom: none; }
+    .stage-idx { font-family: var(--font-mono); font-size: 12px; color: var(--faint); text-align: center; }
+    .stage-ic {
+      width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center; flex: none;
+    }
+    .stage-ic svg { width: 14px; height: 14px; }
+    .stage-ic.done   { background: var(--success-soft); color: var(--success); }
+    .stage-ic.run    { background: var(--info-soft); color: var(--info); }
+    .stage-ic.pend   { background: var(--fg-soft); color: var(--faint); }
+    .stage-ic.fail   { background: var(--danger-soft); color: var(--danger); }
+    .stage-ic.skip   { background: var(--fg-soft); color: var(--faint); }
+    .stage-main { min-width: 0; }
+    .stage-name { font-weight: 600; font-size: 13.5px; }
+    .stage-key { font-family: var(--font-mono); font-size: 11px; color: var(--faint); }
+    .stage-desc { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .stage-dur { text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 13px; font-weight: 600; }
+    .stage-dur .budget { display: block; font-size: 10.5px; color: var(--faint); font-weight: 400; }
+    .stage-dur.over { color: var(--danger); }
+    .budget-bar { height: 5px; border-radius: 3px; background: var(--fg-soft); overflow: hidden; }
+    .budget-bar > span { display: block; height: 100%; border-radius: 3px; background: var(--accent-strong); }
+    .budget-bar > span.over { background: var(--danger); }
+    .budget-bar > span.run { background: var(--info); }
+    .budget-bar > span.warn { background: var(--warn); }
+
+    /* ─── progress bar ──────────────────────────────────────────── */
+    .prog { height: 6px; border-radius: 3px; background: var(--fg-soft); overflow: hidden; }
+    .prog > span { display: block; height: 100%; background: var(--info); border-radius: 3px; transition: width 0.4s ease; }
+    .prog > span.done { background: var(--success); }
+
+    /* ─── tabs ──────────────────────────────────────────────────── */
+    .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); padding: 0 12px; }
+    .tab {
+      padding: 11px 14px; font-size: 13px; font-weight: 550; color: var(--muted);
+      border-bottom: 2px solid transparent; margin-bottom: -1px; display: inline-flex; align-items: center; gap: 6px;
+    }
+    .tab:hover { color: var(--fg); }
+    .tab.active { color: var(--fg); border-bottom-color: var(--accent-strong); }
+    .tab .cnt { font-family: var(--font-mono); font-size: 10.5px; background: var(--fg-soft); border-radius: 5px; padding: 1px 5px; color: var(--muted); }
+
+    /* ─── bar chart (stats) ─────────────────────────────────────── */
+    .bar-row { display: grid; grid-template-columns: 130px 1fr 120px; gap: 14px; align-items: center; padding: 8px 0; }
+    .bar-label { font-size: 12.5px; font-family: var(--font-mono); color: var(--muted); }
+    .bar-track { height: 16px; background: var(--fg-soft); border-radius: 4px; overflow: hidden; }
+    .bar-fill { height: 100%; background: var(--accent-strong); border-radius: 4px; }
+    .bar-val { text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 12.5px; font-weight: 600; }
+    .bar-val .sub { color: var(--faint); font-weight: 400; font-size: 11px; }
+
+    /* ─── timeline strip ────────────────────────────────────────── */
+    .tl-ruler { position: relative; height: 22px; font-family: var(--font-mono); font-size: 10px; color: var(--faint); }
+    .tl-ruler span { position: absolute; transform: translateX(-50%); }
+    .tl-strip { position: relative; height: 34px; background: color-mix(in oklch, var(--dark-2) 4%, transparent); border-radius: 6px; overflow: hidden; }
+    .tl-block { position: absolute; top: 0; height: 100%; border-radius: 0; }
+    .tl-legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 11.5px; color: var(--muted); margin-top: 12px; }
+    .tl-legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+
+    /* ─── dark preview panel ────────────────────────────────────── */
+    .preview {
+      background: var(--dark); color: oklch(90% 0 0);
+      border-radius: var(--radius-lg); padding: 18px;
+      display: flex; flex-direction: column; gap: 14px;
+    }
+    .preview .pv-head { display: flex; align-items: center; justify-content: space-between; }
+    .preview .pv-title { font-size: 13px; font-weight: 600; }
+    .preview .pv-frame {
+      aspect-ratio: 9 / 16; max-width: 220px; margin: 0 auto; width: 100%;
+      background: var(--dark-2); border: 1px solid oklch(32% 0.01 250); border-radius: 8px;
+      display: grid; place-items: center; text-align: center;
+      position: relative; overflow: hidden;
+    }
+    .preview .pv-frame .txt { color: oklch(60% 0.01 250); font-size: 12px; font-family: var(--font-mono); }
+    .preview .pv-meta { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+    .preview .pv-k { font-size: 10.5px; color: oklch(62% 0.01 250); font-family: var(--font-mono); letter-spacing: 0.04em; }
+    .preview .pv-v { font-size: 13px; font-weight: 600; font-family: var(--font-mono); }
+
+    /* ─── misc ──────────────────────────────────────────────────── */
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    .grid-21 { display: grid; grid-template-columns: 1.6fr 1fr; gap: 14px; align-items: start; }
+    .stack > * + * { margin-top: 14px; }
+    .kv { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--border); font-size: 12.5px; }
+    .kv:last-child { border-bottom: none; }
+    .kv .k { color: var(--muted); }
+    .kv .v { font-family: var(--font-mono); font-variant-numeric: tabular-nums; text-align: right; }
+    .tagline-row { display: flex; flex-wrap: wrap; gap: 8px; }
+    .empty { text-align: center; color: var(--faint); padding: 40px 20px; font-size: 13px; }
+    .toast {
+      position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%);
+      background: var(--dark); color: oklch(96% 0 0); padding: 10px 16px; border-radius: 8px;
+      font-size: 13px; box-shadow: 0 8px 30px rgba(0,0,0,0.22); z-index: 100;
+      display: flex; align-items: center; gap: 8px; animation: fade .2s ease;
+    }
+    .toast svg { width: 15px; height: 15px; color: var(--accent); }
+
+    .search { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface); }
+    .search svg { width: 14px; height: 14px; color: var(--faint); }
+    .search input { border: none; outline: none; background: transparent; font-size: 13px; width: 160px; }
+
+    .endpoint { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--border); cursor: pointer; transition: background 0.1s; }
+    .endpoint:last-child { border-bottom: none; }
+    .endpoint:hover { background: var(--fg-soft); }
+    .endpoint .path { font-family: var(--font-mono); font-size: 13px; font-weight: 600; }
+    .endpoint .desc { color: var(--muted); font-size: 12.5px; margin-left: auto; text-align: right; }
+    .endpoint .chev { color: var(--faint); transition: transform 0.15s; }
+    .endpoint.open .chev { transform: rotate(90deg); }
+    .endpoint-detail { padding: 14px 16px 16px 74px; border-bottom: 1px solid var(--border); background: var(--fg-soft); font-size: 12.5px; }
+    .chip { padding: 7px 13px; border-radius: var(--radius); border: 1px solid var(--border-strong); background: var(--surface); font-size: 13px; font-weight: 550; color: var(--muted); transition: background 0.12s, color 0.12s, border-color 0.12s; }
+    .chip:hover { color: var(--fg); border-color: var(--fg); }
+    .chip.active { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+
+    /* ─── CLI code block ────────────────────────────────────────── */
+    .codeblock {
+      background: var(--dark); color: oklch(92% 0 0);
+      border-radius: var(--radius); padding: 14px 16px;
+      font-family: var(--font-mono); font-size: 12.5px; line-height: 1.65;
+      position: relative; overflow-x: auto; white-space: pre;
+      border: 1px solid oklch(32% 0.01 250);
+    }
+    .codeblock .cb-title { color: oklch(88% 0 0); font-family: var(--font-body); font-size: 13px; font-weight: 600; white-space: normal; padding-right: 64px; margin-bottom: 8px; }
+    .codeblock .cb-sub { color: oklch(66% 0.01 250); font-family: var(--font-body); font-size: 12px; font-weight: 400; }
+    .copybtn {
+      position: absolute; top: 10px; right: 10px;
+      display: inline-flex; align-items: center; gap: 5px;
+      background: oklch(28% 0.01 250); color: oklch(88% 0 0);
+      border: 1px solid oklch(38% 0.01 250); border-radius: 6px;
+      padding: 4px 10px; font-size: 11.5px; font-family: var(--font-body); font-weight: 550;
+      transition: background 0.12s, border-color 0.12s;
+    }
+    .copybtn:hover { background: oklch(33% 0.01 250); border-color: oklch(48% 0.01 250); }
+    .copybtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .copybtn svg { width: 12px; height: 12px; }
+
+    /* ─── directory tree ────────────────────────────────────────── */
+    .tree { font-family: var(--font-mono); font-size: 13px; }
+    .tree .row { display: flex; align-items: baseline; gap: 12px; padding: 4px 0; }
+    .tree .name { color: var(--fg); }
+    .tree .name.dir { color: var(--accent-strong); font-weight: 600; }
+    .tree .desc { font-family: var(--font-body); font-size: 12px; color: var(--faint); }
+
+    /* ─── limitations / scenarios ───────────────────────────────── */
+    .lim-row { display: grid; grid-template-columns: 210px 1fr; gap: 18px; padding: 13px 0; border-bottom: 1px solid var(--border); align-items: start; }
+    .lim-row:last-child { border-bottom: none; }
+    .lim-row .lt { font-weight: 600; font-size: 13px; }
+    .lim-row .ld { color: var(--muted); font-size: 12.5px; }
+
+    .scenario-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .scenario { border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; background: var(--surface); }
+    .scenario .st { font-weight: 650; font-size: 13px; margin-bottom: 4px; }
+    .scenario .sd { color: var(--muted); font-size: 12.5px; }
+
+    .artifact-list { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 24px; }
+    .artifact-list .ai { font-family: var(--font-mono); font-size: 12px; color: var(--fg); padding: 3px 0; }
+    .artifact-list .ai .d { color: var(--faint); font-family: var(--font-body); }
+
+    /* ─── media library ─────────────────────────────────────────── */
+    .src-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+    .src-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; display: flex; flex-direction: column; transition: border-color 0.12s; }
+    .src-card:hover { border-color: var(--border-strong); }
+    .src-card .sc-body { padding: 13px 16px 14px; }
+    .src-card .sc-name { font-weight: 650; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .src-card .sc-meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .src-card .sc-foot { margin-top: auto; padding: 10px 16px; border-top: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .src-thumb {
+      width: 100%; aspect-ratio: 16 / 9; position: relative; overflow: hidden;
+      background: var(--dark); border-bottom: 1px solid oklch(30% 0.01 250);
+      display: grid; place-items: center;
+    }
+    .src-thumb .txt { color: oklch(60% 0.01 250); font-size: 12px; font-family: var(--font-mono); }
+    .src-thumb .dur-chip { position: absolute; bottom: 8px; right: 8px; background: color-mix(in oklch, var(--dark-2) 88%, transparent); color: oklch(92% 0 0); font-family: var(--font-mono); font-size: 11px; padding: 2px 7px; border-radius: 5px; }
+    .src-thumb .badge-tl { position: absolute; top: 8px; left: 8px; }
+    .src-thumb .badge-tl .badge { background: color-mix(in oklch, var(--dark-2) 86%, transparent); color: oklch(92% 0 0); border-color: transparent; }
+
+    .dropzone {
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+      min-height: 200px; border: 1.5px dashed var(--border-strong); border-radius: var(--radius-lg);
+      text-align: center; color: var(--muted); cursor: pointer; background: var(--surface);
+      transition: border-color 0.12s, background 0.12s;
+    }
+    .dropzone:hover, .dropzone.drag { border-color: var(--accent-strong); background: var(--accent-soft); color: var(--fg); }
+    .dropzone .dz-ic { width: 34px; height: 34px; margin-bottom: 6px; border-radius: 9px; background: var(--accent-soft); color: var(--accent-strong); display: grid; place-items: center; }
+    .dropzone .dz-ic svg { width: 17px; height: 17px; }
+    .dropzone .dz-title { font-weight: 650; color: var(--fg); font-size: 13.5px; }
+    .dropzone .dz-sub { font-size: 12px; color: var(--faint); }
+
+    .modal-overlay { position: fixed; inset: 0; background: color-mix(in oklch, var(--dark) 45%, transparent); display: grid; place-items: center; z-index: 50; padding: 16px; }
+    .modal { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); width: min(560px, 100%); box-shadow: 0 20px 60px rgba(0,0,0,0.28); }
+    .modal-head { display: flex; align-items: center; justify-content: space-between; padding: 15px 20px; border-bottom: 1px solid var(--border); }
+
+    .seg-detail { border-top: 1px solid var(--border); background: var(--fg-soft); }
+    .sig-row { display: grid; grid-template-columns: 88px 40px 1fr 46px; gap: 12px; align-items: center; padding: 4px 0; font-size: 12px; }
+    .sig-row .w { font-family: var(--font-mono); color: var(--faint); font-variant-numeric: tabular-nums; }
+    .sig-row .sv { font-family: var(--font-mono); text-align: right; font-variant-numeric: tabular-nums; }
+    .sig-bar { height: 6px; border-radius: 3px; background: color-mix(in oklch, var(--fg) 8%, transparent); overflow: hidden; }
+    .sig-bar > span { display: block; height: 100%; background: var(--accent-strong); }
+
+    /* ─── source detail / segments ──────────────────────────────── */
+    .src-card { cursor: pointer; }
+    .src-card:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; }
+    .src-card .sc-status { font-size: 11.5px; color: var(--faint); }
+    .probe-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px 22px; margin-top: 16px; }
+    .seg-expand { padding: 14px 20px 16px; }
+    .seg-reason { display: grid; grid-template-columns: 82px 1fr; gap: 12px; padding: 7px 0; font-size: 12.5px; align-items: start; }
+    .seg-reason .rk { color: var(--faint); font-size: 11.5px; padding-top: 1px; }
+    .seg-reason .rv { color: var(--fg); }
+    .seg-sigs { display: flex; flex-wrap: wrap; gap: 14px 20px; padding: 12px 0 2px; }
+    .seg-sig { flex: 1 1 150px; min-width: 150px; max-width: 230px; }
+    .seg-sig .ss-top { display: flex; justify-content: space-between; font-size: 11.5px; margin-bottom: 5px; }
+    .seg-sig .ss-top .nm { color: var(--muted); }
+    .seg-sig .ss-top .vl { font-family: var(--font-mono); color: var(--faint); font-variant-numeric: tabular-nums; }
+    .seg-row { cursor: pointer; }
+    .seg-row .chev { color: var(--faint); transition: transform 0.15s; display: inline-flex; }
+    .seg-row.expanded .chev { transform: rotate(90deg); }
+    .seg-row.expanded td { background: var(--fg-soft); }
+    .backlink { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--accent-strong); font-weight: 550; margin-bottom: 14px; }
+    .backlink:hover { text-decoration: underline; }
+
+    @media (max-width: 960px) {
+      .app { grid-template-columns: 1fr; }
+      .sidebar { position: static; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; border-right: none; border-bottom: 1px solid var(--border); }
+      .sidebar .nav-group { display: none; }
+      .sidebar-foot { display: none; }
+      .kpi-grid { grid-template-columns: repeat(2, 1fr); }
+      .grid-2, .grid-21 { grid-template-columns: 1fr; }
+      .content { padding: 18px 16px 48px; }
+      .topbar { padding: 12px 16px; }
+      .stage { grid-template-columns: 28px 1fr 84px; }
+      .stage .budget-bar { display: none; }
+      .scenario-grid, .artifact-list { grid-template-columns: 1fr; }
+      .src-grid { grid-template-columns: 1fr; }
+      .probe-grid { grid-template-columns: 1fr 1fr; }
+      .seg-reason { grid-template-columns: 1fr; gap: 2px; }
+      .lim-row { grid-template-columns: 1fr; gap: 4px; }
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script src="https://unpkg.com/react@18.3.1/umd/react.development.js"></script>
+  <script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js"></script>
+
+  <script type="text/babel" data-presets="react">
+    const { useState, useEffect, useMemo, useRef, Fragment } = React;
+
+    /* ============================ Icons ============================ */
+    const I = ({ name, size = 16, style }) => {
+      const p = { fill: "none", stroke: "currentColor", strokeWidth: 1.7, strokeLinecap: "round", strokeLinejoin: "round", width: size, height: size, viewBox: "0 0 24 24", style };
+      switch (name) {
+        case "grid":   return <svg {...p}><rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/></svg>;
+        case "plus":   return <svg {...p}><path d="M12 5v14M5 12h14"/></svg>;
+        case "list":   return <svg {...p}><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="3.5" cy="6" r="0.6" fill="currentColor"/><circle cx="3.5" cy="12" r="0.6" fill="currentColor"/><circle cx="3.5" cy="18" r="0.6" fill="currentColor"/></svg>;
+        case "chart":  return <svg {...p}><path d="M3 3v18h18"/><rect x="7" y="11" width="3" height="7"/><rect x="12" y="7" width="3" height="11"/><rect x="17" y="13" width="3" height="5"/></svg>;
+        case "gear":   return <svg {...p}><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>;
+        case "code":   return <svg {...p}><path d="m8 6-6 6 6 6M16 6l6 6-6 6"/></svg>;
+        case "film":   return <svg {...p}><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/></svg>;
+        case "download": return <svg {...p}><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M4 20h16"/></svg>;
+        case "search": return <svg {...p}><circle cx="11" cy="11" r="7"/><path d="m21 21-4-4"/></svg>;
+        case "check":  return <svg {...p}><path d="m5 12 5 5L20 7"/></svg>;
+        case "x":      return <svg {...p}><path d="M6 6l12 12M18 6 6 18"/></svg>;
+        case "clock":  return <svg {...p}><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>;
+        case "chev":   return <svg {...p}><path d="m9 6 6 6-6 6"/></svg>;
+        case "refresh": return <svg {...p}><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>;
+        case "activity": return <svg {...p}><path d="M3 12h4l2.5-7 4 14 2.5-7H21"/></svg>;
+        case "file":   return <svg {...p}><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>;
+        case "terminal": return <svg {...p}><path d="M4 17l6-5-6-5"/><path d="M12 19h8"/></svg>;
+        case "folder": return <svg {...p}><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>;
+        case "upload": return <svg {...p}><path d="M12 16V4"/><path d="m6 10 6-6 6 6"/><path d="M4 20h16"/></svg>;
+        case "play":   return <svg {...p}><path d="M8 5.5v13l11-6.5z"/></svg>;
+        case "image":  return <svg {...p}><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4 17 5-5 4 4 3-3 4 4"/></svg>;
+        case "trash":  return <svg {...p}><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>;
+        default: return null;
+      }
+    };
+
+    /* ============================ Data ============================ */
+
+    const STAGES = [
+      { key: "llm_probe", name: "模型探活", desc: "Ollama 探活 + 释放残留显存，校验 8GB 显存预算" },
+      { key: "download",   name: "素材接入", desc: "直链流式下载 / 本地复制，边下边算 SHA256，体积上限 4096MB" },
+      { key: "probe",      name: "视频探测", desc: "时长 / 码率 / 分辨率 / 帧率 / 音轨，写入 probe.json" },
+      { key: "audio",      name: "音频解析", desc: "16kHz PCM → RMS 能量 → 停顿（-38dB / 0.35s）→ BPM" },
+      { key: "scene",      name: "镜头切分", desc: "ffmpeg scene 阈值 0.32，抽取切点" },
+      { key: "asr",        name: "语音识别", desc: "faster-whisper small · CUDA int8 · beam 5 · 三窗口语种投票" },
+      { key: "segment",    name: "语义分段", desc: "六信号加权 + 约束动态规划 + 完整性修复" },
+      { key: "describe",   name: "分段理解", desc: "qwen2.5:3b 并发 2，结构化描述 + 覆盖率自检（阈值 0.7）" },
+      { key: "outline",    name: "叙事主线", desc: "qwen2.5:7b 生成 beats + 硬校验 + autofix" },
+      { key: "timeline",   name: "召回与时间轴", desc: "Top-K 召回 + 三重校验（容差 / 覆盖 / 连续段）+ 贪心兜底" },
+      { key: "render",     name: "成片合成", desc: "裁切 / 转场 / 响度 -14 LUFS，crf 20 输出 mp4" },
+    ];
+
+    const BUDGET = { llm_probe: 60, download: 900, probe: 60, audio: 300, scene: 300, asr: 2400, segment: 120, describe: 1800, outline: 240, timeline: 300, render: 2400 };
+
+    const tedStages = [
+      { key: "llm_probe", status: "done", dur: 0.6 },
+      { key: "download",  status: "done", dur: 0.5 },
+      { key: "probe",     status: "done", dur: 0.7 },
+      { key: "audio",     status: "done", dur: 1.9 },
+      { key: "scene",     status: "done", dur: 0.7 },
+      { key: "asr",       status: "done", dur: 101.98 },
+      { key: "segment",   status: "done", dur: 1.2 },
+      { key: "describe",  status: "done", dur: 151.6 },
+      { key: "outline",   status: "skip", dur: null },
+      { key: "timeline",  status: "skip", dur: null },
+      { key: "render",    status: "skip", dur: null },
+    ];
+
+    const musicStages = [
+      { key: "llm_probe", status: "done", dur: 0.5 },
+      { key: "download",  status: "done", dur: 1.2 },
+      { key: "probe",     status: "done", dur: 0.6 },
+      { key: "audio",     status: "done", dur: 1.8 },
+      { key: "scene",     status: "done", dur: 2.4 },
+      { key: "asr",       status: "done", dur: 3.1 },
+      { key: "segment",   status: "done", dur: 0.9 },
+      { key: "describe",  status: "done", dur: 1.5 },
+      { key: "outline",   status: "done", dur: 1.5 },
+      { key: "timeline",  status: "done", dur: 6.0 },
+      { key: "render",    status: "done", dur: 77.0 },
+    ];
+
+    const weddingStages = [
+      { key: "llm_probe", status: "done", dur: 0.8 },
+      { key: "download",  status: "done", dur: 42.0 },
+      { key: "probe",     status: "done", dur: 1.1 },
+      { key: "audio",     status: "done", dur: 12.4 },
+      { key: "scene",     status: "done", dur: 19.6 },
+      { key: "asr",       status: "done", dur: 58.2 },
+      { key: "segment",   status: "done", dur: 8.7 },
+      { key: "describe",  status: "done", dur: 175.9 },
+      { key: "outline",   status: "done", dur: 31.8 },
+      { key: "timeline",  status: "done", dur: 36.1 },
+      { key: "render",    status: "done", dur: 460.2 },
+    ];
+
+    const runningStages = [
+      { key: "llm_probe", status: "done", dur: 0.5 },
+      { key: "download",  status: "done", dur: 18.3 },
+      { key: "probe",     status: "done", dur: 0.6 },
+      { key: "audio",     status: "done", dur: 2.1 },
+      { key: "scene",     status: "done", dur: 1.4 },
+      { key: "asr",       status: "run",  dur: 46.2 },
+      { key: "segment",   status: "pend", dur: null },
+      { key: "describe",  status: "pend", dur: null },
+      { key: "outline",   status: "pend", dur: null },
+      { key: "timeline",  status: "pend", dur: null },
+      { key: "render",    status: "pend", dur: null },
+    ];
+
+    const ARTIFACTS = [
+      { name: "input.json",       desc: "运行输入与配置快照" },
+      { name: "probe.json",       desc: "视频规格" },
+      { name: "audio.json",       desc: "停顿数 / BPM / 能量帧" },
+      { name: "shots.json",       desc: "镜头切点" },
+      { name: "asr.json",         desc: "语种与词块（词级时间戳）" },
+      { name: "segments.json",    desc: "分段列表 + 边界分数" },
+      { name: "descriptions.json",desc: "分段理解（摘要/要点/覆盖率）" },
+      { name: "outline.json",     desc: "叙事主线（beats + 预算）" },
+      { name: "blocks.json",      desc: "整句块检索目录" },
+      { name: "candidates.json",  desc: "每个 beat 的召回结果" },
+      { name: "timeline.json",    desc: "最终时间轴" },
+      { name: "render.json",      desc: "编码参数 / 体积 / 实际时长" },
+      { name: "latency.json",     desc: "分阶段耗时 / 占比 / 降级" },
+      { name: "trace.jsonl",      desc: "全链路 span（JSONL）" },
+      { name: "manifest.json",    desc: "状态 / 版本 / 工件哈希" },
+      { name: "output.mp4",       desc: "成片", out: true },
+      { name: "media/source.mp4", desc: "素材副本", out: true },
+    ];
+
+    const ARTIFACTS_NOEDIT = [
+      { name: "input.json",       desc: "运行输入与配置快照" },
+      { name: "probe.json",       desc: "视频规格" },
+      { name: "audio.json",       desc: "停顿数 / BPM / 能量帧" },
+      { name: "shots.json",       desc: "镜头切点" },
+      { name: "asr.json",         desc: "语种与词块（词级时间戳）" },
+      { name: "segments.json",    desc: "分段列表 + 边界分数" },
+      { name: "descriptions.json",desc: "分段理解（摘要/要点/覆盖率）" },
+      { name: "blocks.json",      desc: "整句块检索目录" },
+      { name: "latency.json",     desc: "分阶段耗时 / 占比 / 降级" },
+      { name: "trace.jsonl",      desc: "全链路 span（JSONL）" },
+      { name: "manifest.json",    desc: "状态 / 版本 / 工件哈希" },
+      { name: "media/source.mp4", desc: "素材副本", out: true },
+    ];
+
+    const TED_DESCRIPTIONS = [
+      { idx: 1, time: "00:00 – 00:13", coverage: 1.0, summary: "开场点明主题：TED 演讲的开场白，抛出核心论点并建立与观众的连接。", roles: ["钩子", "铺垫"] },
+      { idx: 2, time: "00:13 – 00:31", coverage: 1.0, summary: "论证段落：用数据和案例支撑核心观点，逐层展开。", roles: ["论证"] },
+      { idx: 3, time: "00:31 – 00:47", coverage: 0.92, summary: "转折：引入反例，说明常见误区，增强说服力。", roles: ["转折"] },
+      { idx: 4, time: "00:47 – 01:02", coverage: 1.0, summary: "收束：总结要点并给出行动号召，形成完整叙事闭环。", roles: ["收束"] },
+    ];
+
+    const WEDDING_TIMELINE = [
+      { seg: "备婚", t: 28 }, { seg: "备婚", t: 22 }, { seg: "备婚", t: 26 },
+      { seg: "梳妆", t: 30 }, { seg: "梳妆", t: 25 }, { seg: "梳妆", t: 28 },
+      { seg: "迎亲", t: 24 }, { seg: "迎亲", t: 31 }, { seg: "迎亲", t: 26 }, { seg: "迎亲", t: 22 },
+      { seg: "仪式", t: 30 }, { seg: "仪式", t: 26 }, { seg: "仪式", t: 28 }, { seg: "仪式", t: 24 }, { seg: "仪式", t: 27 },
+      { seg: "喜宴", t: 25 }, { seg: "喜宴", t: 28 }, { seg: "喜宴", t: 23 }, { seg: "喜宴", t: 26 },
+      { seg: "合影", t: 27 }, { seg: "合影", t: 24 },
+      { seg: "片尾", t: 50 },
+    ];
+
+    const MUSIC_TIMELINE = [
+      { seg: "镜头 A", t: 24 }, { seg: "镜头 B", t: 31 }, { seg: "镜头 C", t: 28 }, { seg: "镜头 D", t: 32 }, { seg: "镜头 E", t: 27 }, { seg: "镜头 F", t: 38 },
+    ];
+
+    /* ── 素材库：源视频与分段 ── */
+    const TED_SEGMENTS = [
+      { idx: 1, start: "00:00", end: "00:14", dur: 14, role: "钩子", coverage: 1.0, summary: "开场白：抛出核心论点，与观众建立连接。", reason: "句末标点 1.0 + 停顿中心命中 0.75，边界分 0.84", sig: [["停顿", 0.75], ["标点", 1.0], ["话题漂移", 0.28]] },
+      { idx: 2, start: "00:14", end: "00:29", dur: 15, role: "铺垫", coverage: 1.0, summary: "背景铺垫：交代问题现状与动机。", reason: "话题漂移 0.62 + 短停顿，边界分 0.71", sig: [["停顿", 0.44], ["标点", 0.5], ["话题漂移", 0.62]] },
+      { idx: 3, start: "00:29", end: "00:45", dur: 16, role: "论证", coverage: 0.96, summary: "论证一：用数据支撑核心观点。", reason: "镜头切换 ±0.3s 命中 + 停顿，边界分 0.78", sig: [["停顿", 0.55], ["镜头切换", 1.0], ["话题漂移", 0.4]] },
+      { idx: 4, start: "00:45", end: "01:01", dur: 16, role: "论证", coverage: 1.0, summary: "论证二：引用案例逐层展开。", reason: "停顿中心直给 0.75 + 话题漂移，边界分 0.82", sig: [["停顿", 0.75], ["标点", 1.0], ["话题漂移", 0.5]] },
+      { idx: 5, start: "01:01", end: "01:17", dur: 16, role: "转折", coverage: 0.9, summary: "转折：引入反例，指出常见误区。", reason: "话语标记『但是』减分 + 能量突变 6.2dB，边界分 0.66", sig: [["话语标记", 0.8], ["能量突变", 1.0], ["标点", 0.5]] },
+      { idx: 6, start: "01:17", end: "01:32", dur: 15, role: "论证", coverage: 1.0, summary: "论证三：纠正误区并给出正解。", reason: "句末标点 1.0，边界分 0.88", sig: [["停顿", 0.5], ["标点", 1.0], ["话题漂移", 0.36]] },
+      { idx: 7, start: "01:32", end: "01:48", dur: 16, role: "铺垫", coverage: 0.98, summary: "承上启下：引出下一层观点。", reason: "停顿 0.8s + 话题漂移，边界分 0.73", sig: [["停顿", 0.8], ["标点", 0.5], ["话题漂移", 0.44]] },
+      { idx: 8, start: "01:48", end: "02:04", dur: 16, role: "论证", coverage: 1.0, summary: "论证四：多角度验证结论。", reason: "镜头切换 ±0.3s 命中，边界分 0.76", sig: [["停顿", 0.4], ["镜头切换", 1.0], ["话题漂移", 0.4]] },
+      { idx: 9, start: "02:04", end: "02:20", dur: 16, role: "收束", coverage: 1.0, summary: "收束：总结全文要点。", reason: "句末标点 + 停顿，边界分 0.85", sig: [["停顿", 0.7], ["标点", 1.0], ["话题漂移", 0.3]] },
+      { idx: 10, start: "02:20", end: "02:34", dur: 14, role: "收束", coverage: 1.0, summary: "行动号召：给出明确下一步。", reason: "长停顿 1.1s 收尾，边界分 0.90", sig: [["停顿", 0.9], ["标点", 1.0], ["能量突变", 0.3]] },
+    ];
+
+    const WEDDING_SEGMENTS = [
+      { idx: 1, start: "00:00", end: "00:28", dur: 28, role: "备婚", coverage: null, summary: "备婚准备画面，静物与布置特写。", reason: "镜头切点 + 视觉核对（96% 音乐，ASR 判空）", sig: [["镜头切换", 1.0], ["能量突变", 0.6]] },
+      { idx: 2, start: "00:28", end: "00:50", dur: 22, role: "备婚", coverage: null, summary: "妆造过程，家人忙碌场景。", reason: "镜头切点（均 14.3s），场景稳定", sig: [["镜头切换", 1.0]] },
+      { idx: 3, start: "00:50", end: "01:20", dur: 30, role: "梳妆", coverage: null, summary: "新娘梳妆特写。", reason: "镜头切点 + 音乐段落分界", sig: [["镜头切换", 1.0], ["能量突变", 0.4]] },
+      { idx: 4, start: "01:20", end: "01:51", dur: 31, role: "迎亲", coverage: null, summary: "迎亲队伍抵达，敲门互动。", reason: "人声出现（2 处人声之一），ASR 词块辅助", sig: [["停顿", 0.6], ["镜头切换", 1.0]] },
+      { idx: 5, start: "01:51", end: "02:19", dur: 28, role: "仪式", coverage: null, summary: "仪式现场，宣誓与交换戒指。", reason: "镜头切点，高情绪段落", sig: [["镜头切换", 1.0], ["能量突变", 0.8]] },
+      { idx: 6, start: "02:19", end: "02:46", dur: 27, role: "喜宴", coverage: null, summary: "喜宴敬酒，宾客互动。", reason: "镜头切点 + 音乐切换", sig: [["镜头切换", 1.0], ["能量突变", 0.5]] },
+      { idx: 7, start: "02:46", end: "03:13", dur: 27, role: "合影", coverage: null, summary: "合影环节，集体照拍摄。", reason: "镜头切点，稳定机位", sig: [["镜头切换", 1.0]] },
+      { idx: 8, start: "03:13", end: "04:03", dur: 50, role: "片尾", coverage: null, summary: "片尾字幕与致谢，音乐收尾。", reason: "长音乐窗 + 片尾标识，边界分高", sig: [["镜头切换", 1.0], ["能量突变", 0.7]] },
+    ];
+
+    const MV_SEGMENTS = [
+      { idx: 1, start: "00:00", end: "00:24", dur: 24, role: "镜头 A", coverage: null, summary: "开场全景镜头，主歌进入。", reason: "scene 阈值 0.32 切点，无语音", sig: [["镜头切换", 1.0]] },
+      { idx: 2, start: "00:24", end: "00:55", dur: 31, role: "镜头 B", coverage: null, summary: "主歌推进，中景跟拍。", reason: "scene 切点，节奏参考 BPM", sig: [["镜头切换", 1.0], ["能量突变", 0.5]] },
+      { idx: 3, start: "00:55", end: "01:23", dur: 28, role: "镜头 C", coverage: null, summary: "副歌段落，快速切换。", reason: "scene 切点密集，能量抬升", sig: [["镜头切换", 1.0], ["能量突变", 0.9]] },
+      { idx: 4, start: "01:23", end: "01:55", dur: 32, role: "镜头 D", coverage: null, summary: "间奏，空镜过渡。", reason: "scene 切点 + 停顿段", sig: [["停顿", 0.6], ["镜头切换", 1.0]] },
+      { idx: 5, start: "01:55", end: "02:22", dur: 27, role: "镜头 E", coverage: null, summary: "第二段主歌，特写镜头。", reason: "scene 切点，稳定节奏", sig: [["镜头切换", 1.0]] },
+      { idx: 6, start: "02:22", end: "03:00", dur: 38, role: "镜头 F", coverage: null, summary: "尾声，镜头拉远收束。", reason: "scene 切点 + 音乐淡出", sig: [["镜头切换", 1.0], ["能量突变", 0.4]] },
+    ];
+
+    const SOURCE_VIDEOS = [
+      {
+        id: "src_ted_talk", name: "ted_talk.mp4", path: "downloads/ted_talk.mp4", type: "local",
+        duration: 857, durLabel: "14:17", res: "1920×1080", fps: 30, size: "1.24GB", audio: "48kHz 立体声", lang: "en",
+        status: "parsed", shots: 54, segmentsTotal: 54, avgSeg: 15.9,
+        asr: { words: 2401, blocks: 202, rtf: 0.119 },
+        segments: TED_SEGMENTS, note: "展示代表性 10 / 54 段",
+      },
+      {
+        id: "src_wedding_dvd", name: "wedding_dvd", path: "data/VIDEO_TS/*.VOB（3 分片）", type: "dvd",
+        duration: 3614, durLabel: "60:14", res: "720×480", fps: 25, size: "4.31GB", audio: "48kHz（96% 音乐）", lang: "—",
+        status: "parsed", shots: 253, segmentsTotal: 30, avgSeg: 120,
+        asr: { words: null, blocks: 3, rtf: null },
+        segments: WEDDING_SEGMENTS, note: "展示代表性 8 / 30 章",
+      },
+      {
+        id: "src_music_mv", name: "music_mv.mp4", path: "downloads/music_mv.mp4", type: "local",
+        duration: 216, durLabel: "03:36", res: "1920×1080", fps: 30, size: "412MB", audio: "44.1kHz 音乐", lang: "—",
+        status: "parsed", shots: 24, segmentsTotal: 6, avgSeg: 36,
+        asr: { words: null, blocks: 0, rtf: null },
+        segments: MV_SEGMENTS, note: "无语音 · 按镜头切分",
+      },
+    ];
+
+    const JOBS = [
+      {
+        id: "run_20261213_product_demo",
+        source: "https://example.com/product-launch.mp4",
+        sourceType: "url",
+        instruction: "讲清楚这个产品的卖点",
+        status: "running",
+        target: "45s · 9:16",
+        createdAt: "2026-12-13 16:41",
+        endToEnd: null,
+        degradations: 0,
+        stages: runningStages,
+        currentStage: 5,
+        meta: { probe: "1080p · 30fps · 3:52", asr: "识别中…" },
+      },
+      {
+        id: "run_20261212_ted_asr",
+        source: "本地 · ted_talk.mp4",
+        sourceType: "local",
+        instruction: "提取核心观点，剪出 5 分钟精华",
+        status: "completed",
+        target: "仅分段+理解 · 16:9",
+        createdAt: "2026-12-12 14:22",
+        endToEnd: 215.33,
+        degradations: 0,
+        noEdit: true,
+        stages: tedStages,
+        currentStage: 7,
+        meta: { rtf: "0.119", words: 2401, blocks: 202, segments: 54, calls: 69, tokps: "46.9", coverage: "1.00" },
+        output: null,
+        descriptions: TED_DESCRIPTIONS,
+        artifacts: ARTIFACTS_NOEDIT,
+        timeline: null,
+        timelineTotal: null,
+        trace: [
+          { span: "pipeline.run", dur: 215.33, budget: null, over: false },
+          { span: "llm_probe", dur: 0.6, budget: 60, over: false },
+          { span: "download_video", dur: 0.5, budget: 900, over: false },
+          { span: "media.probe", dur: 0.7, budget: 60, over: false },
+          { span: "audio.parse", dur: 1.9, budget: 300, over: false },
+          { span: "asr.transcribe", dur: 101.98, budget: 2400, over: false },
+          { span: "segment_blocks", dur: 1.2, budget: 120, over: false },
+          { span: "describe_segments", dur: 151.6, budget: 1800, over: false },
+        ],
+      },
+      {
+        id: "run_20261211_wedding_dvd",
+        source: "DVD · 3×VOB 分片",
+        sourceType: "dvd",
+        instruction: "剪出 10 分钟婚礼纪念",
+        status: "completed",
+        target: "10:00 · 1080p",
+        createdAt: "2026-12-11 09:07",
+        endToEnd: 846.6,
+        degradations: 1,
+        stages: weddingStages,
+        currentStage: 10,
+        meta: { shots: 253, vob: 3, chapters: 30, src: "3614s" },
+        output: { duration: "10:00", res: "1080×1920", size: "689MB", lufs: "-17.2", fps: 30 },
+        artifacts: ARTIFACTS,
+        timeline: WEDDING_TIMELINE,
+        timelineTotal: 600,
+        trace: [
+          { span: "pipeline.run", dur: 846.6, budget: null, over: false },
+          { span: "download_video", dur: 42.0, budget: 900, over: false },
+          { span: "asr.transcribe", dur: 58.2, budget: 2400, over: false },
+          { span: "describe_segments", dur: 175.9, budget: 1800, over: false },
+          { span: "render.assemble", dur: 460.2, budget: 2400, over: false },
+        ],
+      },
+      {
+        id: "run_20261210_music_mv",
+        source: "本地 · music_mv.mp4",
+        sourceType: "local",
+        instruction: "无语音素材，按镜头切分",
+        status: "completed",
+        target: "3:00 · 9:16",
+        createdAt: "2026-12-10 20:15",
+        endToEnd: 96.4,
+        degradations: 1,
+        stages: musicStages,
+        currentStage: 10,
+        meta: { asr: "判空（无语音）", degrade: "ASR 判空 → 镜头链路" },
+        output: { duration: "3:00", res: "1080×1920", size: "210MB", lufs: "-16.0", fps: 30 },
+        artifacts: ARTIFACTS,
+        timeline: MUSIC_TIMELINE,
+        timelineTotal: 180,
+        trace: [{ span: "pipeline.run", dur: 96.4, budget: null, over: false }],
+      },
+      {
+        id: "run_20261213_batch_test",
+        source: "本地 · batch/ (12 条)",
+        sourceType: "local",
+        instruction: "批量测试：目标 45s 竖屏",
+        status: "queued",
+        target: "45s · 9:16",
+        createdAt: "2026-12-13 17:02",
+        endToEnd: null,
+        degradations: 0,
+        stages: STAGES.map((s) => ({ key: s.key, status: "pend", dur: null })),
+        currentStage: 0,
+        meta: {},
+      },
+    ];
+
+    const STATS_TABLE = [
+      { stage: "describe", label: "分段理解", p50: 11.9, p95: 174.8, max: 175.9 },
+      { stage: "asr", label: "语音识别", p50: 7.7, p95: 112.8, max: 459.1 },
+      { stage: "describe_batch", label: "理解批处理", p50: 100.8, p95: 105.4, max: 105.4 },
+      { stage: "render_clip", label: "单段裁切", p50: 22.0, p95: 48.4, max: 48.5 },
+      { stage: "download", label: "素材接入", p50: 0.498, p95: 45.2, max: 58.0 },
+      { stage: "timeline", label: "时间轴", p50: 14.8, p95: 29.4, max: 36.1 },
+      { stage: "outline", label: "叙事主线", p50: 2.3, p95: 20.9, max: 31.8 },
+      { stage: "render_assemble", label: "成片装配", p50: 12.2, p95: 13.5, max: 14.8 },
+      { stage: "scene", label: "镜头切分", p50: 0.733, p95: 6.0, max: 19.6 },
+    ];
+
+    const CONFIG_GROUPS = [
+      {
+        title: "大模型 · LLMConfig", env: "LLM_*",
+        fields: [
+          { key: "LLM_ENABLED", label: "启用大模型", type: "bool", value: "true", desc: "关闭后全链路走规则兜底" },
+          { key: "LLM_HOST", label: "Ollama 地址", value: "http://127.0.0.1:11434" },
+          { key: "LLM_MODEL", label: "描述模型", value: "qwen2.5:3b", desc: "分段理解用快模型" },
+          { key: "LLM_MODEL_OUTLINE", label: "主线模型", value: "qwen2.5:7b", desc: "叙事主线用强模型" },
+          { key: "LLM_DESCRIBE_WORKERS", label: "描述并发", value: "2", desc: "与 Ollama 槽位对齐" },
+          { key: "LLM_NUM_CTX", label: "上下文长度", value: "4096", desc: "显存预算关键" },
+          { key: "LLM_NUM_PREDICT", label: "最大输出 token", value: "1200" },
+          { key: "LLM_TEMPERATURE", label: "采样温度", value: "0.2" },
+          { key: "LLM_KEEP_ALIVE", label: "驻留时间", value: "30m" },
+          { key: "LLM_TRUST_ENV_PROXY", label: "走系统代理", type: "bool", value: "false", desc: "本机必须 false" },
+          { key: "LLM_MAX_RETRIES", label: "重试次数", value: "1" },
+          { key: "LLM_TIMEOUT", label: "单次超时 (s)", value: "180" },
+        ],
+      },
+      {
+        title: "语音识别 · ASRConfig", env: "ASR_*",
+        fields: [
+          { key: "ASR_MODEL_SIZE", label: "模型规格", value: "small" },
+          { key: "ASR_DEVICE", label: "设备", value: "auto" },
+          { key: "ASR_COMPUTE_TYPE", label: "计算精度", value: "auto" },
+          { key: "ASR_LANGUAGE", label: "语种", value: "auto", desc: "三窗口投票" },
+          { key: "ASR_BEAM_SIZE", label: "Beam 宽度", value: "5" },
+          { key: "ASR_VAD_FILTER", label: "VAD 过滤", type: "bool", value: "true" },
+        ],
+      },
+      {
+        title: "语义分段 · SegmentConfig", env: "SEGMENT_*",
+        fields: [
+          { key: "SEGMENT_MIN_SEGMENT_S", label: "最小段长 (s)", value: "8" },
+          { key: "SEGMENT_MAX_SEGMENT_S", label: "最大段长 (s)", value: "90" },
+          { key: "SEGMENT_MIN_SENTENCES", label: "最少句数", value: "3" },
+          { key: "SEGMENT_LAM_DISPERSION", label: "发散惩罚 λ", value: "0.55" },
+          { key: "SEGMENT_FORCE_BOUNDARY", label: "强制边界分", value: "0.82" },
+        ],
+      },
+      {
+        title: "剪辑 / 渲染", env: "RENDER_*",
+        fields: [
+          { key: "RENDER_TARGET_DURATION_S", label: "默认目标时长 (s)", value: "45" },
+          { key: "RENDER_CANDIDATES_PER_BEAT", label: "每 beat 召回数", value: "8" },
+          { key: "RENDER_MAX_BLOCKS_TOTAL", label: "时间轴最大片段", value: "40" },
+          { key: "RENDER_SAME_SOURCE_STREAK_S", label: "同源连续上限 (s)", value: "12" },
+          { key: "RENDER_FPS", label: "帧率", value: "30" },
+          { key: "RENDER_CRF", label: "CRF", value: "20" },
+          { key: "RENDER_PRESET", label: "预设", value: "veryfast" },
+          { key: "RENDER_LOUDNESS_LUFS", label: "响度 (LUFS)", value: "-14" },
+          { key: "RENDER_HANDLE_MS", label: "片段余量 (ms)", value: "150" },
+          { key: "RENDER_SIZE", label: "分辨率", value: "1080×1920", desc: "竖屏默认" },
+        ],
+      },
+    ];
+
+    const BUDGET_ROWS = [
+      ["download", "素材接入", 900], ["probe", "视频探测", 60], ["audio", "音频解析", 300],
+      ["asr", "语音识别", 2400], ["scene", "镜头切分", 300], ["segment", "语义分段", 120],
+      ["describe", "分段理解", 1800], ["outline", "叙事主线", 240], ["recall", "素材召回", 120],
+      ["timeline", "时间轴", 300], ["render", "成片合成", 2400],
+    ];
+
+    const API_ENDPOINTS = [
+      { method: "GET", path: "/health", desc: "服务状态、runs 目录、LLM/ASR 配置摘要", params: [] },
+      { method: "POST", path: "/jobs", desc: "提交作业", params: ["url", "instruction", "target_duration", "ratio", "must_include"] },
+      { method: "GET", path: "/jobs/{job_id}", desc: "查询状态与进度事件，成功附 latency", params: ["job_id"] },
+      { method: "GET", path: "/jobs/{job_id}/trace", desc: "该作业的完整 span 列表", params: ["job_id"] },
+      { method: "GET", path: "/jobs/{job_id}/output", desc: "下载成片 mp4", params: ["job_id"] },
+      { method: "GET", path: "/stats?last=50", desc: "跨运行性能统计", params: ["last"] },
+    ];
+
+    const SEGMENT_SIGNALS = [
+      ["停顿", "0.26", "静音时长 / 1s；落停顿中心 ±0.25s 直接 0.75"],
+      ["标点", "0.14", "句号/问号/感叹号 1.0，逗号 0.5，其他 0.15"],
+      ["话题漂移", "0.24", "1 − cos(前 3 句, 后 3 句 bigram)"],
+      ["镜头切换", "0.14", "边界 ±0.4s 内有 scene 切点"],
+      ["能量突变", "0.10", "前后 3s RMS 差 > 6dB"],
+      ["话语标记", "0.12", "「所以/但是/然后…」开头或结尾 → 减分"],
+    ];
+
+    const CLI_QUICK = [
+      { title: "跑一次完整混剪", sub: "默认 45s 竖屏成片", cmd: 'python main.py run --url "http://example.com/video.mp4" --instruction "讲清楚这个产品的卖点"' },
+      { title: "只做分段 + 理解", sub: "不出成片（--no-edit）", cmd: 'python main.py run --url "file:///h:/project/ai_cut_video/downloads/a.mp4" --no-edit' },
+      { title: "启动 HTTP 服务", sub: "FastAPI · 后台 2 线程", cmd: 'python main.py serve --port 8000' },
+      { title: "性能统计 / 链路追踪", sub: "跨运行聚合 · span 树", cmd: 'python main.py stats --last 50\npython main.py trace --run-id run_20261212_ted_asr' },
+      { title: "定点修复描述", sub: "不重跑 ASR", cmd: 'python main.py repair --run-id run_20261212_ted_asr --threshold 0.7' },
+    ];
+
+    const CLI_COMMANDS = [
+      { cmd: "run", params: ["--url", "--instruction", "--duration", "--ratio", "--must", "--run-id", "--no-edit", "--json"], desc: "跑一次完整流程；--no-edit 只到分段理解" },
+      { cmd: "serve", params: ["--host", "--port"], desc: "启动 FastAPI 服务（后台 2 线程）" },
+      { cmd: "stats", params: ["--last N"], desc: "跨运行分阶段 p50 / p95 / max" },
+      { cmd: "trace", params: ["--run-id"], desc: "打印某次运行的 span 树（含超预算标记）" },
+      { cmd: "repair", params: ["--run-id", "--threshold"], desc: "只重写不达标的分段描述，原文件自动备份" },
+    ];
+
+    const DIR_TREE = [
+      { name: "main.py", desc: "CLI 入口（run / serve / stats / trace / repair）", lvl: 0, dir: false },
+      { name: "requirements.txt", desc: "依赖清单", lvl: 0, dir: false },
+      { name: "aicut/", desc: "核心包", lvl: 0, dir: true },
+      { name: "config.py", desc: "全局配置与预算", lvl: 1, dir: false },
+      { name: "media.py", desc: "下载 / 探测 / PCM / 能量 / 停顿 / BPM / 镜头", lvl: 1, dir: false },
+      { name: "speech.py", desc: "ASR 引擎、整句块构造、语种多窗口投票", lvl: 1, dir: false },
+      { name: "segment.py", desc: "六信号边界打分 + 约束 DP + 完整性修复", lvl: 1, dir: false },
+      { name: "understand.py", desc: "分段理解、覆盖率校验、定点修复", lvl: 1, dir: false },
+      { name: "edit.py", desc: "主线生成、召回、时间轴、三重校验与兜底", lvl: 1, dir: false },
+      { name: "render.py", desc: "裁切、转场、音频处理、响度归一", lvl: 1, dir: false },
+      { name: "pipeline.py", desc: "端到端编排与工件落盘", lvl: 1, dir: false },
+      { name: "api.py", desc: "FastAPI 作业服务", lvl: 1, dir: false },
+      { name: "llm.py", desc: "Ollama 客户端（探活 / 预热 / 卸载 / JSON 解析）", lvl: 1, dir: false },
+      { name: "tracing.py", desc: "span 埋点、延时汇总、跨运行统计", lvl: 1, dir: false },
+      { name: "runs/", desc: "运行产物（按 run_id 分目录）", lvl: 0, dir: true },
+      { name: "work/", desc: "中间文件与临时工作区", lvl: 0, dir: true },
+      { name: "data/", desc: "原始素材（DVD VOB 等）", lvl: 0, dir: true },
+      { name: "downloads/", desc: "远程下载缓存", lvl: 0, dir: true },
+      { name: "models/", desc: "whisper 权重", lvl: 0, dir: true },
+    ];
+
+    const RUN_ARTIFACT_STRUCTURE = [
+      ["input.json", "运行输入与配置快照"],
+      ["probe.json", "视频规格"],
+      ["audio.json", "停顿数、停顿总时长、BPM、能量帧数"],
+      ["shots.json", "镜头切点"],
+      ["asr.json", "语种、词块（含词级时间戳）"],
+      ["segments.json", "分段列表 + 每个边界分数"],
+      ["descriptions.json", "分段理解（摘要/要点/证据/角色/关键词/覆盖率）"],
+      ["outline.json", "叙事主线（beats + 时间预算）"],
+      ["blocks.json", "整句块检索目录"],
+      ["candidates.json", "每个 beat 的召回结果"],
+      ["timeline.json", "最终时间轴"],
+      ["render.json", "编码参数、体积、实际时长"],
+      ["latency.json", "分阶段耗时、占比、预算、吞吐、降级"],
+      ["trace.jsonl", "全链路 span（JSONL，含父子关系与属性）"],
+      ["manifest.json", "运行状态、版本、配置、工件清单与哈希"],
+      ["output.mp4", "成片"],
+      ["media/source.mp4", "素材副本"],
+    ];
+
+    const LIMITATIONS = [
+      ["只支持直链与本地文件", "抖音等反爬页面需先自行取流；yt-dlp 对部分站点需 cookies"],
+      ["无音轨素材不可用", "probe 会直接报错；可改用视觉 / 镜头链路（当前需手动编排）"],
+      ["无视觉理解模型", "本机未部署 VLM，画面内容依赖人工抽帧核对或燃烧字幕"],
+      ["转场为硬切 / 溶解", "未做复杂转场（3D、遮罩）；交叉淡化仅 40ms"],
+      ["竖屏默认", "横屏素材会被裁切；4:3 DVD 需显式做模糊填充模板"],
+      ["段间节奏靠规则", "音乐节拍未与切换点对齐（无 beat detection 对齐）"],
+      ["硬件绑定", "7B 全量上显存要求 num_ctx × parallel ≤ 8192，更高并发会掉到 CPU"],
+    ];
+
+    const SCENARIOS = [
+      { title: "无语音素材", desc: "婚礼录像、音乐 MV：ASR 自动判空后不阻断流程，改用镜头切点 + 视觉核对完成拆分" },
+      { title: "DVD 多分片（VOB）", desc: "VOB 的 PTS 是全片连续时间轴，必须按「文件起止区间」映射，不能按文件内相对时间 seek" },
+      { title: "单条背景乐铺设", desc: "自动挑选最平稳、最饱满的音乐窗，淡出 1.5s + 淡入 1.5s + 拼接延展到目标长度" },
+      { title: "无人声成片", desc: "完全去掉 TTS 旁白，只保留音乐床 + 文字标题" },
+      { title: "旁白版（可选）", desc: "edge-tts 中文配音 + 原声压低作环境垫底，响度统一" },
+      { title: "切片与字幕", desc: "按安全句界切 10 段并逐条生成 SRT（465 条），切点抽检全部落在句末" },
+      { title: "精简版", desc: "从 54 段中按叙事弧线挑选并拼接 5 分钟 / 5:50 版本" },
+    ];
+
+    /* ============================ Helpers ============================ */
+    const fmt = (n, d = 1) => (n == null ? "—" : Number(n).toFixed(d));
+    const STATUS_META = {
+      queued:    { pill: "pill-muted",  dot: "", label: "排队中" },
+      running:   { pill: "pill-run",    dot: "", label: "运行中" },
+      completed: { pill: "pill-ok",     dot: "", label: "已完成" },
+      failed:    { pill: "pill-danger", dot: "", label: "失败" },
+    };
+    const STAGE_STATUS = {
+      done: { label: "完成", cls: "done", icon: "check" },
+      run:  { label: "运行中", cls: "run", icon: "activity" },
+      pend: { label: "等待", cls: "pend", icon: "clock" },
+      fail: { label: "失败", cls: "fail", icon: "x" },
+      skip: { label: "跳过", cls: "skip", icon: "x" },
+    };
+
+    /* ============================ Router ============================ */
+    function parseHash() {
+      const h = (location.hash || "#/overview").replace(/^#\/?/, "");
+      const parts = h.split("/").filter(Boolean);
+      if (parts[0] === "job" && parts[1]) return { view: "job", id: parts[1] };
+      if (parts[0] === "media" && parts[1]) return { view: "media", id: parts[1] };
+      const views = ["overview", "new", "media", "runs", "stats", "config", "repair", "api", "cli", "system"];
+      return { view: views.includes(parts[0]) ? parts[0] : "overview", id: null };
+    }
+
+    /* ============================ App ============================ */
+    function App() {
+      const [route, setRoute] = useState(parseHash());
+      const [jobs, setJobs] = useState(JOBS);
+      const [sources, setSources] = useState(SOURCE_VIDEOS);
+      const [prefill, setPrefill] = useState(null);
+      const [toast, setToast] = useState(null);
+
+      useEffect(() => {
+        const onHash = () => setRoute(parseHash());
+        window.addEventListener("hashchange", onHash);
+        return () => window.removeEventListener("hashchange", onHash);
+      }, []);
+
+      const nav = (path) => { location.hash = "#/" + path; };
+      const showToast = (msg) => { setToast(msg); setTimeout(() => setToast(null), 2600); };
+
+      const running = jobs.filter((j) => j.status === "running").length;
+      const completed = jobs.filter((j) => j.status === "completed" && j.output).length;
+      const standard = jobs.find((j) => j.noEdit);
+      const standardE2E = standard ? standard.endToEnd : 0;
+      const totalDegrade = jobs.reduce((s, j) => s + (j.degradations || 0), 0);
+
+      const addJob = (job) => {
+        setJobs((prev) => [job, ...prev]);
+        showToast("作业已提交 · " + job.id);
+        nav("job/" + job.id);
+      };
+
+      const addSource = (src) => {
+        setSources((prev) => [src, ...prev]);
+        showToast("素材已加入库 · " + src.name);
+      };
+
+      const removeSource = (id) => {
+        setSources((prev) => prev.filter((s) => s.id !== id));
+        showToast("素材已移除");
+        nav("media");
+      };
+
+      const openInEditor = (src) => { setPrefill(src.path); nav("new"); };
+
+      const currentJob = route.view === "job" ? jobs.find((j) => j.id === route.id) : null;
+      const currentSource = route.view === "media" && route.id ? sources.find((s) => s.id === route.id) : null;
+
+      const TITLE_MAP = {
+        overview: ["总览", "工作台实时状态与作业动态"],
+        new: ["新建作业", "输入素材与剪辑指令，提交一条混剪任务"],
+        media: ["素材库", "源视频管理与分段查看"],
+        runs: ["运行记录", "全部作业的历史与产物"],
+        stats: ["性能统计", "跨运行分阶段耗时 p50 / p95 / max"],
+        config: ["配置", "全局参数，可用 AICUT_* 环境变量覆盖"],
+        repair: ["描述修复", "定点重写低覆盖率的分段描述，不重跑 ASR"],
+        api: ["API 文档", "FastAPI 作业服务接口"],
+        cli: ["CLI 参考", "命令行入口与快速开始"],
+        system: ["系统结构", "工程目录 / 产物结构 / 已验证场景 / 已知限制"],
+        job: ["作业详情", currentJob ? currentJob.id : ""],
+      };
+      const title = route.view === "media" && route.id
+        ? ["素材详情", currentSource ? currentSource.name : ""]
+        : TITLE_MAP[route.view];
+
+      return (
+        <div className="app" data-od-id="app">
+          <Sidebar route={route} nav={nav} jobs={jobs} sources={sources} />
+          <div className="main">
+            <Topbar title={title} route={route} nav={nav} />
+            <div className="content">
+              {route.view === "overview" && <Overview jobs={jobs} nav={nav} running={running} completed={completed} standardE2E={standardE2E} totalDegrade={totalDegrade} />}
+              {route.view === "new" && <NewJob onAdd={addJob} prefill={prefill} />}
+              {route.view === "media" && !route.id && <MediaLibrary sources={sources} nav={nav} onUpload={addSource} onEdit={openInEditor} />}
+              {route.view === "media" && route.id && (currentSource ? <SourceDetail source={currentSource} nav={nav} onEdit={openInEditor} onRemove={removeSource} showToast={showToast} /> : <div className="empty">未找到该素材</div>)}
+              {route.view === "runs" && <Runs jobs={jobs} nav={nav} />}
+              {route.view === "stats" && <Stats />}
+              {route.view === "config" && <Config />}
+              {route.view === "repair" && <Repair jobs={jobs} showToast={showToast} />}
+              {route.view === "api" && <ApiDocs />}
+              {route.view === "cli" && <CliReference showToast={showToast} />}
+              {route.view === "system" && <SystemStructure />}
+              {route.view === "job" && (currentJob ? <JobDetail job={currentJob} nav={nav} showToast={showToast} /> : <div className="empty">未找到该作业</div>)}
+            </div>
+          </div>
+          {toast && (
+            <div className="toast" data-od-id="toast"><I name="check" size={15} />{toast}</div>
+          )}
+        </div>
+      );
+    }
+
+    /* ============================ Sidebar ============================ */
+    function Sidebar({ route, nav, jobs, sources }) {
+      const runningCount = jobs.filter((j) => j.status === "running").length;
+      const jobCount = jobs.length;
+      const badges = {
+        media: sources.length,
+        runs: jobCount,
+        api: 6,
+        cli: 5,
+      };
+      const groups = [
+        {
+          label: "工作台",
+          items: [
+            { view: "overview", label: "总览", icon: "grid" },
+            { view: "media", label: "素材库", icon: "film" },
+            { view: "new", label: "新建作业", icon: "plus" },
+            { view: "runs", label: "运行记录", icon: "list", live: runningCount > 0 },
+            { view: "stats", label: "性能统计", icon: "chart" },
+          ],
+        },
+        {
+          label: "系统",
+          items: [
+            { view: "config", label: "配置", icon: "gear" },
+            { view: "repair", label: "描述修复", icon: "refresh" },
+            { view: "api", label: "API 文档", icon: "code" },
+            { view: "cli", label: "CLI 参考", icon: "terminal" },
+            { view: "system", label: "系统结构", icon: "folder" },
+          ],
+        },
+      ];
+      const isActive = (it) => route.view === it.view || (route.view === "job" && it.view === "runs");
+      return (
+        <aside className="sidebar" data-od-id="sidebar">
+          <div className="brand">
+            <div className="brand-mark"><I name="film" size={17} /></div>
+            <div>
+              <div className="brand-name">混剪台</div>
+              <div className="brand-sub">AI CUT VIDEO · v0.1.0</div>
+            </div>
+          </div>
+          {groups.map((g) => (
+            <nav className="nav-group" key={g.label}>
+              <div className="nav-label">{g.label}</div>
+              {g.items.map((it) => (
+                <a key={it.view} href={"#/" + it.view}
+                  onClick={(e) => { e.preventDefault(); nav(it.view); }}
+                  className={"nav-item" + (isActive(it) ? " active" : "")}
+                  data-od-id={"nav-" + it.view}>
+                  <I name={it.icon} />
+                  {it.label}
+                  {it.live && <span className="nav-live" title={"运行中 " + runningCount} />}
+                  {badges[it.view] != null && <span className="nav-badge">{badges[it.view]}</span>}
+                </a>
+              ))}
+            </nav>
+          ))}
+          <div className="sidebar-foot">
+            <div className="health">
+              <div className="health-row"><span className="dot ok" /><span className="hname">Ollama</span><span className="mono" style={{ fontSize: 11 }}>qwen2.5:7b</span></div>
+              <div className="health-row"><span className="dot ok" /><span className="hname">faster-whisper</span><span className="mono" style={{ fontSize: 11 }}>CUDA</span></div>
+              <div className="health-row"><span className="dot ok" /><span className="hname">FFmpeg</span><span className="mono" style={{ fontSize: 11 }}>就绪</span></div>
+            </div>
+            <div className="sidebar-version">全本地 · 零云端依赖</div>
+          </div>
+        </aside>
+      );
+    }
+
+    /* ============================ Topbar ============================ */
+    function Topbar({ title, route, nav }) {
+      return (
+        <header className="topbar" data-od-id="topbar">
+          <div>
+            <div className="crumb">{route.view === "job" ? "作业 / " + title[1] : "混剪台 / " + title[0]}</div>
+            <div className="topbar-title">{title[0]}</div>
+            {route.view !== "job" && <div className="topbar-sub">{title[1]}</div>}
+          </div>
+          <div className="topbar-actions">
+            {route.view === "job" && <span className="mono" style={{ fontSize: 12, color: "var(--faint)" }}>{title[1]}</span>}
+            <button className="btn btn-ghost" onClick={() => location.reload()} title="刷新"><I name="refresh" /></button>
+            <button className="btn btn-primary" onClick={() => nav("new")} data-od-id="btn-new-job"><I name="plus" />新建作业</button>
+          </div>
+        </header>
+      );
+    }
+
+    /* ============================ Overview ============================ */
+    function Overview({ jobs, nav, running, completed, standardE2E, totalDegrade }) {
+      const recents = jobs.slice(0, 6);
+      const active = jobs.find((j) => j.status === "running");
+      return (
+        <div className="view" data-od-id="overview">
+          <div className="kpi-grid">
+            <div className="kpi" data-od-id="kpi-running">
+              <div className="kpi-label"><span className="dot run" style={{ background: "var(--info)" }} />运行中作业</div>
+              <div className="kpi-value">{running}<span className="u">条</span></div>
+              <div className="kpi-foot">共 {jobs.length} 条历史</div>
+            </div>
+            <div className="kpi" data-od-id="kpi-completed">
+              <div className="kpi-label"><span className="dot ok" />已完成成片</div>
+              <div className="kpi-value">{completed}<span className="u">条</span></div>
+              <div className="kpi-foot">含 10 分钟婚礼 · 3 分钟 MV</div>
+            </div>
+            <div className="kpi" data-od-id="kpi-e2e">
+              <div className="kpi-label"><span className="dot ok" />标准场景端到端</div>
+              <div className="kpi-value">{fmt(standardE2E)}<span className="u">s</span></div>
+              <div className="kpi-foot">约 4× 实时（857s 素材）</div>
+            </div>
+            <div className="kpi" data-od-id="kpi-trace">
+              <div className="kpi-label"><span className="dot ok" />埋点覆盖率</div>
+              <div className="kpi-value">98.2<span className="u">%</span></div>
+              <div className="kpi-foot">本机 Xeon ×2 · RTX 3070 8GB</div>
+            </div>
+          </div>
+
+          {active ? (
+            <section data-od-id="active-job">
+              <div className="sec-head">
+                <div className="sec-title">正在运行</div>
+                <a className="sec-link" href={"#/job/" + active.id}>查看详情 <I name="chev" size={12} /></a>
+              </div>
+              <div className="card card-pad">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 14, marginBottom: 14, flexWrap: "wrap" }}>
+                  <div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                      <span className="idcell" onClick={() => nav("job/" + active.id)}>{active.id}</span>
+                      <StatusPill status={active.status} />
+                    </div>
+                    <div className="muted" style={{ fontSize: 12.5, marginTop: 4 }}>{active.instruction}</div>
+                  </div>
+                  <div style={{ textAlign: "right" }}>
+                    <div className="mono" style={{ fontSize: 13, fontWeight: 600 }}>阶段 {active.currentStage} / 10 · ASR</div>
+                    <div className="faint" style={{ fontSize: 11.5 }}>素材 {active.source}</div>
+                  </div>
+                </div>
+                <div className="prog"><span className="run" style={{ width: (active.currentStage / 10 * 100) + "%" }} /></div>
+              </div>
+            </section>
+          ) : (
+            <div className="card card-pad" style={{ marginTop: 26 }}><div className="empty">当前无运行中的作业</div></div>
+          )}
+
+          <section data-od-id="recent-jobs">
+            <div className="sec-head">
+              <div className="sec-title">最近作业</div>
+              <a className="sec-link" href="#/runs">全部记录 <I name="chev" size={12} /></a>
+            </div>
+            <div className="card">
+              <table className="ds">
+                <thead>
+                  <tr>
+                    <th>运行 ID</th>
+                    <th>素材</th>
+                    <th>目标</th>
+                    <th>状态</th>
+                    <th className="r">端到端耗时</th>
+                    <th className="r">降级</th>
+                    <th className="r">创建时间</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {recents.map((j) => (
+                    <tr key={j.id}>
+                      <td><span className="idcell" onClick={() => nav("job/" + j.id)}>{j.id}</span></td>
+                      <td className="muted" style={{ maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{j.source}</td>
+                      <td className="mono">{j.target}</td>
+                      <td><StatusPill status={j.status} /></td>
+                      <td className="r">{j.endToEnd != null ? fmt(j.endToEnd) + "s" : "—"}</td>
+                      <td className="r">{j.degradations > 0 ? <span className="badge rule">{j.degradations} 降级</span> : "0"}</td>
+                      <td className="r faint">{j.createdAt}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      );
+    }
+
+    function StatusPill({ status }) {
+      const m = STATUS_META[status] || STATUS_META.queued;
+      const dotColor = status === "running" ? "var(--info)" : status === "completed" ? "var(--success)" : status === "failed" ? "var(--danger)" : "var(--faint)";
+      return <span className={"pill " + m.pill}><span className="dot" style={{ background: dotColor }} />{m.label}</span>;
+    }
+
+    /* ============================ New Job ============================ */
+    function NewJob({ onAdd, prefill }) {
+      const [url, setUrl] = useState(prefill || "");
+      const [instruction, setInstruction] = useState("");
+      const [duration, setDuration] = useState(45);
+      const [ratio, setRatio] = useState("9:16");
+      const [must, setMust] = useState("");
+      const [noEdit, setNoEdit] = useState(false);
+      const [narration, setNarration] = useState(false);
+      const [touched, setTouched] = useState(false);
+
+      const errUrl = touched && !url.trim();
+      const errInst = touched && !instruction.trim();
+
+      const submit = (e) => {
+        e.preventDefault();
+        setTouched(true);
+        if (!url.trim() || !instruction.trim()) return;
+        const id = "run_" + new Date().toISOString().slice(0, 10).replace(/-/g, "") + "_new";
+        const job = {
+          id, source: url.trim(), sourceType: /^https?:/i.test(url.trim()) ? "url" : "local",
+          instruction: instruction.trim(), status: "queued",
+          target: duration + "s · " + ratio, createdAt: new Date().toLocaleString("sv-SE").replace("T", " ").slice(0, 16),
+          endToEnd: null, degradations: 0, currentStage: 0,
+          stages: STAGES.map((s) => ({ key: s.key, status: "pend", dur: null })),
+          meta: narration ? { 旁白: "edge-tts · 启用" } : {},
+        };
+        onAdd(job);
+      };
+
+      return (
+        <div className="view" data-od-id="new-job">
+          <form onSubmit={submit} style={{ maxWidth: 760 }}>
+            <div className="card card-pad stack">
+              {prefill && (
+                <div className="pill pill-accent" style={{ width: "fit-content" }}><I name="film" size={13} />已从素材库带入：<span className="mono">{prefill}</span></div>
+              )}
+              <div className="field">
+                <label>素材地址</label>
+                <input className={"input" + (errUrl ? " invalid" : "")} placeholder="http(s)://… 或本地路径 / file:///…"
+                  value={url} onChange={(e) => setUrl(e.target.value)} />
+                <span className="hint">支持远程直链、本地路径、file:// 与 DVD 分片；回环地址自动绕过系统代理</span>
+                {errUrl && <span className="err"><I name="x" size={13} />请输入素材地址</span>}
+              </div>
+              <div className="field">
+                <label>剪辑指令</label>
+                <textarea className={"textarea" + (errInst ? " invalid" : "")} placeholder="例如：讲清楚这个产品的卖点"
+                  value={instruction} onChange={(e) => setInstruction(e.target.value)} />
+                <span className="hint">驱动叙事主线的剪辑意图</span>
+                {errInst && <span className="err"><I name="x" size={13} />请输入剪辑指令</span>}
+              </div>
+              <div className="grid-2">
+                <div className="field">
+                  <label>目标时长（秒）</label>
+                  <input className="input" type="number" min={10} max={900} value={duration} onChange={(e) => setDuration(e.target.value)} />
+                </div>
+                <div className="field">
+                  <label>画幅比例</label>
+                  <select className="select" value={ratio} onChange={(e) => setRatio(e.target.value)}>
+                    <option value="9:16">9:16 · 竖屏</option>
+                    <option value="16:9">16:9 · 横屏</option>
+                    <option value="1:1">1:1 · 方形</option>
+                    <option value="4:3">4:3 · 传统</option>
+                  </select>
+                </div>
+              </div>
+              <div className="field">
+                <label>必含要点</label>
+                <input className="input" placeholder="逗号分隔的关键要点，例如：价格, 续航" value={must} onChange={(e) => setMust(e.target.value)} />
+                <span className="hint">主线与时间轴校验会强制覆盖这些要点</span>
+              </div>
+              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer", width: "fit-content" }}>
+                <input type="checkbox" checked={noEdit} onChange={(e) => setNoEdit(e.target.checked)} style={{ width: 15, height: 15, accentColor: "oklch(45% 0.15 145)" }} />
+                仅「拉取 + 分段 + 理解」，不出成片（--no-edit）
+              </label>
+              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer", width: "fit-content" }}>
+                <input type="checkbox" checked={narration} disabled={noEdit} onChange={(e) => setNarration(e.target.checked)} style={{ width: 15, height: 15, accentColor: "oklch(45% 0.15 145)" }} />
+                生成旁白配音（edge-tts，可选）· 默认无人声
+              </label>
+              <div style={{ display: "flex", gap: 10, paddingTop: 6 }}>
+                <button type="submit" className="btn btn-primary" data-od-id="btn-submit-job"><I name="plus" />提交作业</button>
+                <button type="button" className="btn btn-secondary" onClick={() => { setUrl(""); setInstruction(""); setMust(""); setTouched(false); }}>清空</button>
+              </div>
+            </div>
+          </form>
+
+          <div className="sec-head" style={{ marginTop: 30 }}>
+            <div className="sec-title">流水线预览</div>
+            <span className="faint" style={{ fontSize: 12 }}>提交后按此顺序执行</span>
+          </div>
+          <div className="card">
+            {STAGES.map((s, i) => (
+              <div className="stage" key={s.key} data-od-id={"pipeline-preview-" + s.key}>
+                <div className="stage-idx">{String(i).padStart(2, "0")}</div>
+                <div className="stage-main">
+                  <div className="stage-name">{s.name}</div>
+                  <div className="stage-desc">{s.desc}</div>
+                </div>
+                <div className="stage-dur"><span className="budget">预算 {BUDGET[s.key]}s</span></div>
+                <div className="budget-bar"><span style={{ width: "2%" }} /></div>
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    /* ============================ Runs ============================ */
+    function Runs({ jobs, nav }) {
+      const [q, setQ] = useState("");
+      const [status, setStatus] = useState("all");
+      const filtered = jobs.filter((j) => {
+        const mq = !q || j.id.includes(q) || j.source.includes(q) || j.instruction.includes(q);
+        const ms = status === "all" || j.status === status;
+        return mq && ms;
+      });
+      const statuses = ["all", "queued", "running", "completed", "failed"];
+      return (
+        <div className="view" data-od-id="runs">
+          <div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 16, flexWrap: "wrap" }}>
+            <div className="search"><I name="search" /><input placeholder="搜索运行 ID / 素材 / 指令" value={q} onChange={(e) => setQ(e.target.value)} /></div>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              {statuses.map((s) => (
+                <button key={s} className={"chip" + (status === s ? " active" : "")} onClick={() => setStatus(s)}>
+                  {s === "all" ? "全部" : (STATUS_META[s] || {}).label || s}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="card">
+            <table className="ds">
+              <thead>
+                <tr>
+                  <th>运行 ID</th>
+                  <th>素材</th>
+                  <th>类型</th>
+                  <th>状态</th>
+                  <th>目标</th>
+                  <th className="r">端到端耗时</th>
+                  <th className="r">降级</th>
+                  <th className="r">创建时间</th>
+                  <th className="c">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((j) => (
+                  <tr key={j.id}>
+                    <td><span className="idcell" onClick={() => nav("job/" + j.id)}>{j.id}</span></td>
+                    <td className="muted" style={{ maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{j.source}</td>
+                    <td><span className="badge">{j.sourceType === "url" ? "直链" : j.sourceType === "dvd" ? "DVD" : "本地"}</span></td>
+                    <td><StatusPill status={j.status} /></td>
+                    <td className="mono">{j.target}</td>
+                    <td className="r">{j.endToEnd != null ? fmt(j.endToEnd) + "s" : "—"}</td>
+                    <td className="r">{j.degradations > 0 ? <span className="badge rule">{j.degradations}</span> : "0"}</td>
+                    <td className="r faint">{j.createdAt}</td>
+                    <td className="c"><button className="btn btn-ghost" style={{ padding: "4px 8px" }} onClick={() => nav("job/" + j.id)}>详情</button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {filtered.length === 0 && <div className="empty">无匹配的作业</div>}
+          </div>
+        </div>
+      );
+    }
+
+    /* ============================ Stats ============================ */
+    function Stats() {
+      const sorted = [...STATS_TABLE].sort((a, b) => b.p95 - a.p95);
+      const max = sorted[0].p95;
+      return (
+        <div className="view" data-od-id="stats">
+          <div className="grid-21">
+            <div className="card card-pad">
+              <div className="card-title" style={{ marginBottom: 14 }}>分阶段耗时 · p95<span className="sub">按降序</span></div>
+              {sorted.map((s) => (
+                <div className="bar-row" key={s.stage} data-od-id={"stat-bar-" + s.stage}>
+                  <span className="bar-label">{s.label}</span>
+                  <div className="bar-track"><div className="bar-fill" style={{ width: (s.p95 / max * 100) + "%" }} /></div>
+                  <span className="bar-val">{fmt(s.p95)}s <span className="sub">/ p50 {fmt(s.p50)}s</span></span>
+                </div>
+              ))}
+            </div>
+            <div className="stack">
+              <div className="card card-pad">
+                <div className="card-title" style={{ marginBottom: 12 }}>实测性能</div>
+                <div className="kv"><span className="k">标准场景（857s TED）</span><span className="v">端到端 215.33s</span></div>
+                <div className="kv"><span className="k">ASR 实时比 RTF</span><span className="v">0.119（≈8.4×）</span></div>
+                <div className="kv"><span className="k">识别规模</span><span className="v">2401 词 / 202 句块</span></div>
+                <div className="kv"><span className="k">分段</span><span className="v">54 段 · 均长 15.9s</span></div>
+                <div className="kv"><span className="k">描述吞吐</span><span className="v">46.9 tok/s</span></div>
+                <div className="kv"><span className="k">覆盖率均值</span><span className="v">1.00 · 降级 0</span></div>
+              </div>
+              <div className="card card-pad">
+                <div className="card-title" style={{ marginBottom: 12 }}>长素材场景</div>
+                <div className="kv"><span className="k">婚庆 DVD（3614s）</span><span className="v">253 切点</span></div>
+                <div className="kv"><span className="k">VOB → 章节</span><span className="v">3 → 30 章</span></div>
+                <div className="kv"><span className="k">10 分钟成片</span><span className="v">22 段 · 689MB</span></div>
+                <div className="kv"><span className="k">5:58 故事版</span><span className="v">26 段 · 358s</span></div>
+              </div>
+            </div>
+          </div>
+
+          <div className="card" style={{ marginTop: 14 }}>
+            <table className="ds">
+              <thead><tr><th>环节</th><th className="r">p50</th><th className="r">p95</th><th className="r">最大</th></tr></thead>
+              <tbody>
+                {STATS_TABLE.map((s) => (
+                  <tr key={s.stage}>
+                    <td><span className="mono" style={{ fontSize: 12.5 }}>{s.stage}</span> <span className="faint">· {s.label}</span></td>
+                    <td className="r">{fmt(s.p50)}s</td>
+                    <td className="r" style={{ fontWeight: 600 }}>{fmt(s.p95)}s</td>
+                    <td className="r">{fmt(s.max)}s</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      );
+    }
+
+    /* ============================ Config ============================ */
+    function Config() {
+      const [values, setValues] = useState(() => {
+        const m = {};
+        CONFIG_GROUPS.forEach((g) => g.fields.forEach((f) => (m[f.key] = f.value)));
+        return m;
+      });
+      const [saved, setSaved] = useState(false);
+      const set = (k, v) => setValues((prev) => ({ ...prev, [k]: v }));
+      return (
+        <div className="view" data-od-id="config">
+          <div className="stack">
+            {CONFIG_GROUPS.map((g) => (
+              <div className="card" key={g.title} data-od-id={"config-" + g.title.split(" ")[0]}>
+                <div className="card-head">
+                  <div className="card-title">{g.title}</div>
+                  <span className="badge">{g.env}</span>
+                </div>
+                <div className="card-pad" style={{ padding: 8 }}>
+                  <table className="ds">
+                    <thead><tr><th>字段</th><th>环境变量</th><th style={{ width: 240 }}>值</th></tr></thead>
+                    <tbody>
+                      {g.fields.map((f) => (
+                        <tr key={f.key}>
+                          <td style={{ fontWeight: 500 }}>{f.label}{f.desc && <div className="faint" style={{ fontSize: 11.5, fontWeight: 400 }}>{f.desc}</div>}</td>
+                          <td><span className="badge" style={{ fontFamily: "var(--font-mono)" }}>{f.key}</span></td>
+                          <td>
+                            {f.type === "bool" ? (
+                              <select className="select" value={values[f.key]} onChange={(e) => set(f.key, e.target.value)}>
+                                <option value="true">true</option><option value="false">false</option>
+                              </select>
+                            ) : (
+                              <input className="input" value={values[f.key]} onChange={(e) => set(f.key, e.target.value)} />
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ))}
+
+            <div className="card">
+              <div className="card-head"><div className="card-title">耗时预算 · BudgetConfig</div><span className="badge">BUDGET_*</span></div>
+              <div className="card-pad" style={{ padding: 8 }}>
+                <table className="ds">
+                  <thead><tr><th>环节</th><th>预算（s）</th><th style={{ width: "40%" }}>占比</th></tr></thead>
+                  <tbody>
+                    {BUDGET_ROWS.map(([key, label, sec]) => {
+                      const total = 8040;
+                      return (
+                        <tr key={key}>
+                          <td><span className="mono" style={{ fontSize: 12.5 }}>{key}</span> <span className="faint">· {label}</span></td>
+                          <td className="mono">{sec}</td>
+                          <td><div className="budget-bar"><span style={{ width: (sec / total * 100) + "%" }} /></div></td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div style={{ display: "flex", gap: 10 }}>
+              <button className="btn btn-primary" onClick={() => { setSaved(true); setTimeout(() => setSaved(false), 2000); }} data-od-id="btn-save-config"><I name="check" />保存配置</button>
+              {saved && <span className="pill pill-ok"><I name="check" size={12} />已写入 aicut/config.py</span>}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    /* ============================ API docs ============================ */
+    function ApiDocs() {
+      const [open, setOpen] = useState(null);
+      return (
+        <div className="view" data-od-id="api">
+          <div className="card">
+            {API_ENDPOINTS.map((e) => (
+              <div key={e.method + e.path}>
+                <div className={"endpoint" + (open === e.path ? " open" : "")} onClick={() => setOpen(open === e.path ? null : e.path)} data-od-id={"ep-" + e.path.replace(/[^a-z]/gi, "")}>
+                  <span className={"method " + e.method.toLowerCase()}>{e.method}</span>
+                  <span className="path">{e.path}</span>
+                  <span className="desc">{e.desc}</span>
+                  <I name="chev" size={14} />
+                </div>
+                {open === e.path && (
+                  <div className="endpoint-detail">
+                    {e.params.length ? (
+                      <div>
+                        <div className="faint" style={{ marginBottom: 6, fontSize: 11, letterSpacing: "0.05em", textTransform: "uppercase" }}>参数</div>
+                        <div className="tagline-row">{e.params.map((p) => <span key={p} className="badge" style={{ fontFamily: "var(--font-mono)" }}>{p}</span>)}</div>
+                      </div>
+                    ) : (
+                      <div className="faint">无请求参数</div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+          <p className="muted" style={{ fontSize: 12.5, marginTop: 14 }}>
+            服务启动：<span className="mono">python main.py serve --port 8000</span> · 后台 2 线程 · 提交 / 查询 / 下载
+          </p>
+        </div>
+      );
+    }
+
+    /* ============================ CLI reference ============================ */
+    function CliReference({ showToast }) {
+      const copy = async (text) => {
+        try { await navigator.clipboard.writeText(text); } catch (e) {}
+        showToast("命令已复制到剪贴板");
+      };
+      return (
+        <div className="view" data-od-id="cli">
+          <div className="sec-head" style={{ marginTop: 0 }}>
+            <div className="sec-title">快速开始</div>
+            <span className="faint" style={{ fontSize: 12 }}>依赖：ffmpeg / ffprobe 在 PATH · faster-whisper / numpy / httpx / fastapi</span>
+          </div>
+          <div className="stack">
+            {CLI_QUICK.map((c, i) => (
+              <div className="codeblock" key={i} data-od-id={"cli-quick-" + i}>
+                <button className="copybtn" onClick={() => copy(c.cmd)}><I name="file" size={12} />复制</button>
+                <div className="cb-title">{c.title}<span className="cb-sub"> · {c.sub}</span></div>
+                <div>{c.cmd}</div>
+              </div>
+            ))}
+          </div>
+
+          <div className="sec-head"><div className="sec-title">命令参考</div></div>
+          <div className="card">
+            <table className="ds">
+              <thead><tr><th style={{ width: 110 }}>命令</th><th>参数</th><th>说明</th></tr></thead>
+              <tbody>
+                {CLI_COMMANDS.map((c) => (
+                  <tr key={c.cmd}>
+                    <td><span className="mono" style={{ fontWeight: 650 }}>{c.cmd}</span></td>
+                    <td><span className="tagline-row" style={{ gap: 5 }}>{c.params.map((p) => <span key={p} className="badge" style={{ fontFamily: "var(--font-mono)" }}>{p}</span>)}</span></td>
+                    <td className="muted">{c.desc}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      );
+    }
+
+    /* ============================ System structure ============================ */
+    function SystemStructure() {
+      return (
+        <div className="view" data-od-id="system">
+          <div className="grid-2" style={{ alignItems: "start" }}>
+            <div className="card card-pad">
+              <div className="card-title" style={{ marginBottom: 12 }}>工程目录 · ai_cut_video/<span className="sub">第十二节</span></div>
+              <div className="tree">
+                {DIR_TREE.map((d, i) => (
+                  <div className="row" key={i} style={{ paddingLeft: d.lvl * 18 + "px" }}>
+                    <span className={"name" + (d.dir ? " dir" : "")}>{d.name}</span>
+                    <span className="desc">{d.desc}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="card card-pad">
+              <div className="card-title" style={{ marginBottom: 12 }}>运行产物结构 · runs/run_*/<span className="sub">第七节</span></div>
+              <div className="artifact-list">
+                {RUN_ARTIFACT_STRUCTURE.map(([name, desc]) => (
+                  <div className="ai" key={name}>{name}<span className="d"> · {desc}</span></div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="sec-head"><div className="sec-title">已验证的特殊场景</div></div>
+          <div className="scenario-grid">
+            {SCENARIOS.map((s) => (
+              <div className="scenario" key={s.title} data-od-id={"scenario-" + s.title}>
+                <div className="st">{s.title}</div>
+                <div className="sd">{s.desc}</div>
+              </div>
+            ))}
+          </div>
+
+          <div className="sec-head"><div className="sec-title">已知限制</div></div>
+          <div className="card card-pad">
+            {LIMITATIONS.map(([t, d]) => (
+              <div className="lim-row" key={t}>
+                <div className="lt">{t}</div>
+                <div className="ld">{d}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    /* ============================ Repair ============================ */
+    function Repair({ jobs, showToast }) {
+      const runs = jobs.filter((j) => j.status === "completed");
+      const [runId, setRunId] = useState(runs.length ? runs[0].id : "");
+      const [threshold, setThreshold] = useState("0.7");
+      const [selected, setSelected] = useState({});
+      const [repaired, setRepaired] = useState({});
+
+      const run = runs.find((j) => j.id === runId);
+      const descs = run && run.descriptions ? run.descriptions : [];
+      const th = Number(threshold) || 0;
+      const covOf = (i) => (repaired[i] ? 1.0 : descs[i].coverage);
+      const lowCount = descs.filter((d, i) => covOf(i) < th).length;
+
+      useEffect(() => { setSelected({}); setRepaired({}); }, [runId]);
+
+      const toggle = (i) => setSelected((p) => ({ ...p, [i]: !p[i] }));
+      const selCount = Object.values(selected).filter(Boolean).length;
+
+      const rewrite = () => {
+        const ids = Object.keys(selected).filter((k) => selected[k]);
+        setRepaired((p) => { const n = { ...p }; ids.forEach((i) => (n[i] = true)); return n; });
+        setSelected({});
+        showToast("已重写 " + ids.length + " 处 · 写回 descriptions.json（原文件备份 before_repair.json）");
+      };
+
+      return (
+        <div className="view" data-od-id="repair">
+          <div className="card card-pad" style={{ marginBottom: 14, display: "flex", gap: 20, alignItems: "flex-end", flexWrap: "wrap" }}>
+            <div className="field" style={{ minWidth: 280 }}>
+              <label>目标运行</label>
+              <select className="select" value={runId} onChange={(e) => setRunId(e.target.value)}>
+                {runs.map((j) => <option key={j.id} value={j.id}>{j.id} · {j.target}</option>)}
+              </select>
+            </div>
+            <div className="field" style={{ width: 170 }}>
+              <label>覆盖率阈值</label>
+              <input className="input" type="number" step="0.01" min="0" max="1" value={threshold} onChange={(e) => setThreshold(e.target.value)} />
+            </div>
+            <div style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
+              <button className="btn btn-primary" disabled={!selCount} onClick={rewrite} data-od-id="btn-rewrite"><I name="refresh" />定点重写{selCount > 0 ? "（" + selCount + "）" : ""}</button>
+            </div>
+          </div>
+
+          {run && descs.length ? (
+            <div className="card">
+              <table className="ds">
+                <thead><tr><th style={{ width: 40 }}></th><th style={{ width: 52 }}>#</th><th>时间</th><th>摘要</th><th className="r">覆盖率</th><th className="c">状态</th></tr></thead>
+                <tbody>
+                  {descs.map((d, i) => {
+                    const cov = covOf(i);
+                    const below = cov < th;
+                    return (
+                      <tr key={d.idx} style={below ? { background: "var(--warn-soft)" } : undefined} data-od-id={"repair-row-" + d.idx}>
+                        <td className="c"><input type="checkbox" checked={!!selected[i]} onChange={() => toggle(i)} disabled={!below} style={{ width: 15, height: 15, accentColor: "oklch(45% 0.15 145)" }} /></td>
+                        <td className="mono">{String(d.idx).padStart(2, "0")}</td>
+                        <td className="mono" style={{ whiteSpace: "nowrap" }}>{d.time}</td>
+                        <td className="muted" style={{ maxWidth: 400 }}>{d.summary}</td>
+                        <td className="r"><span className={cov >= 0.7 ? "pill pill-ok" : "pill pill-warn"}>{cov.toFixed(2)}</span></td>
+                        <td className="c">{below ? <span className="badge rule">低于阈值</span> : repaired[i] ? <span className="pill pill-ok">已修复</span> : <span className="faint">达标</span>}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+              <div className="card-pad" style={{ borderTop: "1px solid var(--border)", fontSize: 12, color: "var(--faint)" }}>
+                共 {descs.length} 段 · 低于阈值 {lowCount} 处 · 重写后自动备份为 <span className="mono">descriptions.before_repair.json</span>，并落 <span className="mono">repair/trace.jsonl</span>，不重跑 ASR 与分段
+              </div>
+            </div>
+          ) : (
+            <div className="card card-pad"><div className="empty">该运行无分段描述（未执行 LLM 理解阶段，无法定点修复）</div></div>
+          )}
+        </div>
+      );
+    }
+
+    /* ============================ Job Detail ============================ */
+    function JobDetail({ job, nav, showToast }) {
+      const [tab, setTab] = useState("pipeline");
+      const isDone = job.status === "completed";
+      const doneCount = job.stages.filter((s) => s.status === "done").length;
+      const progress = Math.round(doneCount / job.stages.length * 100);
+      const current = STAGES[job.currentStage];
+
+      const tabs = [
+        { id: "pipeline", label: "流水线", cnt: job.stages.length },
+        { id: "artifacts", label: "产物", cnt: job.artifacts ? job.artifacts.length : null },
+        { id: "timeline", label: "时间轴", cnt: job.timeline ? job.timeline.length : null },
+        { id: "trace", label: "埋点 / 延时", cnt: job.trace ? job.trace.length : null },
+      ];
+
+      return (
+        <div className="view" data-od-id="job-detail">
+          {/* header */}
+          <div className="card card-pad" style={{ marginBottom: 14 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 16, flexWrap: "wrap" }}>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                  <span className="idcell" style={{ fontSize: 15 }}>{job.id}</span>
+                  <StatusPill status={job.status} />
+                  {job.degradations > 0 && <span className="badge rule">降级 ×{job.degradations}</span>}
+                </div>
+                <div className="muted" style={{ marginTop: 6, fontSize: 13 }}>{job.instruction}</div>
+                <div className="faint" style={{ marginTop: 4, fontSize: 12 }}>素材：{job.source} · 目标 {job.target}</div>
+              </div>
+              <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
+                <button className="btn btn-secondary" onClick={() => showToast("已复制运行 ID")}><I name="file" />复制 ID</button>
+                <button className="btn btn-secondary" onClick={() => showToast("CLI：python main.py trace --run-id " + job.id)}><I name="activity" />查看 Trace</button>
+                <button className="btn btn-primary" disabled={!isDone || job.noEdit} data-od-id="btn-download">
+                  <I name="download" />{job.noEdit ? "无成片（--no-edit）" : isDone ? "下载成片" : job.status === "queued" ? "排队中…" : "合成中…"}
+                </button>
+              </div>
+            </div>
+            {job.status === "running" && (
+              <div style={{ marginTop: 16 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
+                  <span className="muted" style={{ fontSize: 12 }}>当前阶段：<span className="mono" style={{ color: "var(--info)" }}>{STAGES[job.currentStage].name}</span></span>
+                  <span className="mono faint" style={{ fontSize: 12 }}>{doneCount}/{job.stages.length} 完成</span>
+                </div>
+                <div className="prog"><span style={{ width: progress + "%" }} /></div>
+              </div>
+            )}
+          </div>
+
+          {/* summary strip */}
+          <div className="grid-2" style={{ marginBottom: 14 }}>
+            <div className="card card-pad">
+              <div className="card-title" style={{ marginBottom: 10 }}>运行快照</div>
+              <div className="grid-2" style={{ gap: "4px 20px" }}>
+                <div className="kv"><span className="k">端到端耗时</span><span className="v">{job.endToEnd != null ? fmt(job.endToEnd) + "s" : "—"}</span></div>
+                <div className="kv"><span className="k">降级次数</span><span className="v">{job.degradations}</span></div>
+                {Object.entries(job.meta).map(([k, v]) => (
+                  <div className="kv" key={k}><span className="k">{k}</span><span className="v">{v}</span></div>
+                ))}
+              </div>
+            </div>
+            {isDone && job.output ? (
+              <div className="preview" data-od-id="output-preview">
+                <div className="pv-head"><span className="pv-title">成片 · output.mp4</span><span className="mono" style={{ fontSize: 11, color: "oklch(62% 0.01 250)" }}>{job.id}.mp4</span></div>
+                <div className="pv-frame"><span className="txt">成片预览<br />{job.output.duration}</span></div>
+                <div className="pv-meta">
+                  <div><div className="pv-k">分辨率</div><div className="pv-v">{job.output.res}</div></div>
+                  <div><div className="pv-k">体积</div><div className="pv-v">{job.output.size}</div></div>
+                  <div><div className="pv-k">响度</div><div className="pv-v">{job.output.lufs} LUFS</div></div>
+                </div>
+              </div>
+            ) : (
+              <div className="card card-pad">
+                <div className="card-title" style={{ marginBottom: 10 }}>成片</div>
+                <div className="empty" style={{ padding: "30px 12px" }}>{job.noEdit ? "仅分段 + 理解 · 未合成成片（--no-edit）" : job.status === "queued" ? "等待开始合成" : "正在合成，完成后可下载"}</div>
+              </div>
+            )}
+          </div>
+
+          {/* tabs */}
+          <div className="card">
+            <div className="tabs">
+              {tabs.map((t) => (
+                <button key={t.id} className={"tab" + (tab === t.id ? " active" : "")} onClick={() => setTab(t.id)} data-od-id={"job-tab-" + t.id}>
+                  {t.label}{t.cnt != null && <span className="cnt">{t.cnt}</span>}
+                </button>
+              ))}
+            </div>
+
+            {tab === "pipeline" && (
+              <div data-od-id="job-pipeline">
+                {job.stages.map((s, i) => {
+                  const st = STAGE_STATUS[s.status];
+                  const def = STAGES.find((x) => x.key === s.key);
+                  const budget = BUDGET[s.key];
+                  const pct = s.dur != null ? Math.min(100, s.dur / budget * 100) : 0;
+                  const over = s.dur != null && s.dur > budget;
+                  const pctCls = s.status === "run" ? "run" : over ? "over" : pct > 85 ? "warn" : "";
+                  return (
+                    <div className="stage" key={s.key} data-od-id={"stage-" + s.key}>
+                      <div className="stage-idx">{String(i).padStart(2, "0")}</div>
+                      <div className="stage-main">
+                        <div className="stage-name" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          {def.name}
+                          <span className={"stage-ic " + st.cls} style={{ width: 20, height: 20 }}><I name={st.icon} size={12} /></span>
+                          {over && <span className="badge over">超预算</span>}
+                        </div>
+                        <div className="stage-key">{s.key}</div>
+                        <div className="stage-desc">{def.desc}</div>
+                      </div>
+                      <div className={"stage-dur" + (over ? " over" : "")}>
+                        {s.dur != null ? fmt(s.dur) + "s" : st.label}
+                        <span className="budget">预算 {budget}s</span>
+                      </div>
+                      <div className="budget-bar"><span className={pctCls} style={{ width: Math.max(2, pct) + "%" }} /></div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {tab === "artifacts" && job.artifacts && (
+              <div className="card-pad" style={{ padding: 8 }}>
+                <table className="ds">
+                  <thead><tr><th>产物</th><th>说明</th><th className="c">类型</th></tr></thead>
+                  <tbody>
+                    {job.artifacts.map((a) => (
+                      <tr key={a.name}>
+                        <td><span className="mono" style={{ fontSize: 12.5 }}>{a.name}</span></td>
+                        <td className="muted">{a.desc}</td>
+                        <td className="c">{a.out ? <span className="badge" style={{ borderColor: "transparent", background: "var(--accent-soft)", color: "var(--accent-strong)" }}>交付</span> : <span className="badge">中间产物</span>}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {tab === "timeline" && job.timeline && (
+              <div className="card-pad" data-od-id="job-timeline">
+                <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 8 }}>
+                  <div className="card-title">时间轴 · {job.timeline.length} 段</div>
+                  <span className="mono faint" style={{ fontSize: 12 }}>总长 {job.timelineTotal}s</span>
+                </div>
+                <TimelineStrip blocks={job.timeline} total={job.timelineTotal} />
+              </div>
+            )}
+
+            {tab === "timeline" && !job.timeline && (
+              <div className="empty" style={{ padding: "30px 12px" }}>--no-edit：未生成时间轴</div>
+            )}
+
+            {tab === "trace" && job.trace && (
+              <div className="card-pad" style={{ padding: 8 }} data-od-id="job-trace">
+                <table className="ds">
+                  <thead><tr><th>span</th><th className="r">耗时</th><th className="r">预算</th><th className="r">状态</th></tr></thead>
+                  <tbody>
+                    {job.trace.map((t, i) => (
+                      <tr key={t.span + i}>
+                        <td><span className="mono" style={{ fontSize: 12.5, paddingLeft: (t.span === "pipeline.run" ? 0 : 18) + "px" }}>{t.span}</span></td>
+                        <td className="r">{fmt(t.dur)}s</td>
+                        <td className="r faint">{t.budget ? t.budget + "s" : "—"}</td>
+                        <td className="r">{t.over ? <span className="badge over">超预算</span> : <span className="pill pill-ok"><I name="check" size={11} />正常</span>}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {job.id === "run_20261212_ted_asr" && (
+                  <div className="card card-pad" style={{ marginTop: 12, background: "var(--fg-soft)", borderColor: "var(--border)" }}>
+                    <div className="card-title" style={{ marginBottom: 10 }}>分段边界信号（六信号加权）</div>
+                    <table className="ds" style={{ background: "transparent" }}>
+                      <thead><tr><th>信号</th><th className="r">权重</th><th>说明</th></tr></thead>
+                      <tbody>
+                        {SEGMENT_SIGNALS.map(([name, w, d]) => (
+                          <tr key={name}><td style={{ fontWeight: 500 }}>{name}</td><td className="r">{w}</td><td className="muted">{d}</td></tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {job.id === "run_20261212_ted_asr" && tab === "pipeline" && (
+            <div className="card card-pad" style={{ marginTop: 14 }}>
+              <div className="card-title" style={{ marginBottom: 12 }}>分段理解 · descriptions.json</div>
+              <table className="ds">
+                <thead><tr><th>#</th><th>时间范围</th><th>摘要</th><th className="r">覆盖率</th><th>叙事角色</th></tr></thead>
+                <tbody>
+                  {job.descriptions.map((d) => (
+                    <tr key={d.idx}>
+                      <td className="mono">{String(d.idx).padStart(2, "0")}</td>
+                      <td className="mono" style={{ whiteSpace: "nowrap" }}>{d.time}</td>
+                      <td className="muted" style={{ maxWidth: 420 }}>{d.summary}</td>
+                      <td className="r"><span className={d.coverage >= 0.7 ? "pill pill-ok" : "pill pill-warn"}>{d.coverage.toFixed(2)}</span></td>
+                      <td><span className="tagline-row" style={{ gap: 5 }}>{d.roles.map((r) => <span key={r} className="badge">{r}</span>)}</span></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    /* ============================ Media Library ============================ */
+    function MediaLibrary({ sources, nav, onUpload, onEdit }) {
+      const [modal, setModal] = useState(false);
+      const [drag, setDrag] = useState(false);
+      const addFiles = (list) => {
+        list.forEach((name, i) => onUpload({
+          id: "src_" + Date.now() + "_" + i, name, path: "uploads/" + name, type: "local",
+          duration: null, durLabel: "待探测", res: "待探测", fps: "—", size: "—", audio: "—", lang: "—",
+          status: "pending", shots: null, segmentsTotal: 0, avgSeg: null, asr: null, segments: [], note: "上传后待跑流水线",
+        }));
+      };
+      return (
+        <div className="view" data-od-id="media">
+          <div className="sec-head" style={{ marginTop: 0 }}>
+            <div className="sec-title">源视频 · {sources.length}</div>
+            <button className="btn btn-primary" onClick={() => setModal(true)} data-od-id="btn-upload"><I name="upload" />上传素材</button>
+          </div>
+          <div className={"dropzone" + (drag ? " drag" : "")}
+            onClick={() => setModal(true)}
+            onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
+            onDragLeave={() => setDrag(false)}
+            onDrop={(e) => { e.preventDefault(); setDrag(false); const files = Array.from(e.dataTransfer.files).map((f) => f.name); if (files.length) addFiles(files); }}
+            data-od-id="upload-dropzone">
+            <div className="dz-ic"><I name="upload" /></div>
+            <div className="dz-title">拖拽视频到此处快速上传，或点击选择接入方式</div>
+            <div className="dz-sub">支持本地文件 / 远程直链 / DVD 分片 · 单文件 ≤ 4096MB · 边下边算 SHA256</div>
+          </div>
+
+          <div className="src-grid" style={{ marginTop: 16 }}>
+            {sources.map((s) => <SourceCard key={s.id} source={s} nav={nav} onEdit={onEdit} />)}
+          </div>
+
+          {modal && <UploadModal onClose={() => setModal(false)} onUpload={onUpload} />}
+        </div>
+      );
+    }
+
+    function SourceCard({ source, nav, onEdit }) {
+      const parsed = source.status === "parsed";
+      const typeLabel = source.type === "url" ? "直链" : source.type === "dvd" ? "DVD" : "本地";
+      const open = () => nav("media/" + source.id);
+      return (
+        <div className="src-card" data-od-id={"src-" + source.id} role="button" tabIndex={0}
+          onClick={open} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } }}>
+          <div className="src-thumb">
+            <I name="play" size={30} style={{ opacity: 0.45, color: "oklch(62% 0.01 250)" }} />
+            {source.durLabel && source.durLabel !== "待探测" ? (
+              <span className="dur-chip">{source.durLabel}</span>
+            ) : (
+              <span className="dur-chip">待探测</span>
+            )}
+            <span className="badge-tl"><span className="badge">{typeLabel}</span></span>
+          </div>
+          <div className="sc-body">
+            <div className="sc-name" title={source.name}>{source.name}</div>
+            <div className="faint" style={{ fontSize: 11.5, marginTop: 3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={source.path}>{source.path}</div>
+            <div className="sc-meta">
+              <span className="badge">{source.res}</span>
+              {source.fps && source.fps !== "—" && <span className="badge">{source.fps}fps</span>}
+              {source.lang && source.lang !== "—" && <span className="badge">{source.lang.toUpperCase()}</span>}
+              {source.shots != null && <span className="badge">{source.shots} 切点</span>}
+            </div>
+          </div>
+          <div className="sc-foot">
+            {parsed ? <span className="pill pill-ok"><I name="check" size={12} />{source.segmentsTotal} 段</span> : <span className="pill pill-muted">未解析</span>}
+            <button className="btn btn-secondary" style={{ padding: "4px 10px", fontSize: 12.5 }} onClick={(e) => { e.stopPropagation(); onEdit(source); }} data-od-id={"src-edit-" + source.id}>去剪辑</button>
+          </div>
+        </div>
+      );
+    }
+
+    function UploadModal({ onClose, onUpload }) {
+      const [mode, setMode] = useState("local");
+      const [url, setUrl] = useState("");
+      const [path, setPath] = useState("");
+      const [files, setFiles] = useState([]);
+      const [drag, setDrag] = useState(false);
+      const inputRef = useRef(null);
+
+      const valid = mode === "local" ? files.length > 0 : mode === "url" ? /^https?:/i.test(url.trim()) : path.trim().length > 0;
+
+      const submit = () => {
+        if (!valid) return;
+        if (mode === "local") {
+          files.forEach((name, i) => onUpload({
+            id: "src_" + Date.now() + "_" + i, name, path: "uploads/" + name, type: "local",
+            duration: null, durLabel: "待探测", res: "待探测", fps: "—", size: "—", audio: "—", lang: "—",
+            status: "pending", shots: null, segmentsTotal: 0, avgSeg: null, asr: null, segments: [], note: "上传后待跑流水线",
+          }));
+        } else if (mode === "url") {
+          onUpload({ id: "src_" + Date.now(), name: url.split("/").pop() || "remote.mp4", path: url.trim(), type: "url", duration: null, durLabel: "待探测", res: "待探测", fps: "—", size: "—", audio: "—", lang: "—", status: "pending", shots: null, segmentsTotal: 0, avgSeg: null, asr: null, segments: [], note: "直链 · 待下载" });
+        } else {
+          onUpload({ id: "src_" + Date.now(), name: path.split(/[\\/]/).pop() || "dvd_vob", path: path.trim(), type: "dvd", duration: null, durLabel: "待探测", res: "720×480", fps: "—", size: "—", audio: "—", lang: "—", status: "pending", shots: null, segmentsTotal: 0, avgSeg: null, asr: null, segments: [], note: "VOB 分片 · 待解析" });
+        }
+        onClose();
+      };
+
+      return (
+        <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }} data-od-id="upload-modal-overlay">
+          <div className="modal" data-od-id="upload-modal">
+            <div className="modal-head">
+              <div className="card-title">上传素材</div>
+              <button className="btn btn-ghost" onClick={onClose} aria-label="关闭"><I name="x" /></button>
+            </div>
+            <div className="card-pad stack">
+              <div className="tagline-row">
+                {[["local", "本地文件"], ["url", "远程直链"], ["dvd", "DVD 分片"]].map(([v, l]) => (
+                  <button key={v} className={"chip" + (mode === v ? " active" : "")} onClick={() => setMode(v)}>{l}</button>
+                ))}
+              </div>
+              {mode === "local" && (
+                <div className={"dropzone" + (drag ? " drag" : "")} onClick={() => inputRef.current.click()}
+                  onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
+                  onDragLeave={() => setDrag(false)}
+                  onDrop={(e) => { e.preventDefault(); setDrag(false); const nf = Array.from(e.dataTransfer.files).map((f) => f.name); setFiles([...files, ...nf]); }}>
+                  <div className="dz-ic"><I name="image" /></div>
+                  <div className="dz-title">拖拽视频到此处，或点击选择文件</div>
+                  <div className="dz-sub">mp4 / mov / mkv · 单文件 ≤ 4096MB</div>
+                  {files.length > 0 && <div className="dz-sub" style={{ marginTop: 8, color: "var(--fg)" }}>已选 {files.length} 个：{files.join("、")}</div>}
+                  <input ref={inputRef} type="file" accept="video/*" multiple hidden onChange={(e) => setFiles(Array.from(e.target.files).map((f) => f.name))} />
+                </div>
+              )}
+              {mode === "url" && (
+                <div className="field">
+                  <label>远程直链</label>
+                  <input className="input" placeholder="http(s)://…" value={url} onChange={(e) => setUrl(e.target.value)} />
+                  <span className="hint">httpx 流式下载，边下边算 SHA256；回环地址（127.0.0.1）自动绕过系统代理</span>
+                </div>
+              )}
+              {mode === "dvd" && (
+                <div className="field">
+                  <label>VOB 分片路径</label>
+                  <input className="input" placeholder="data/VIDEO_TS/*.VOB" value={path} onChange={(e) => setPath(e.target.value)} />
+                  <span className="hint">按文件起止区间映射到全片连续时间轴（PTS），不能按文件内相对时间 seek</span>
+                </div>
+              )}
+              <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+                <button className="btn btn-secondary" onClick={onClose}>取消</button>
+                <button className="btn btn-primary" disabled={!valid} onClick={submit} data-od-id="btn-upload-confirm"><I name="upload" />加入素材库</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    function SourceDetail({ source, nav, onEdit, onRemove, showToast }) {
+      const [expanded, setExpanded] = useState(null);
+      const segs = source.segments || [];
+      const parsed = source.status === "parsed";
+      return (
+        <div className="view" data-od-id="source-detail">
+          <a className="backlink" href="#/media" onClick={(e) => { e.preventDefault(); nav("media"); }}>
+            <I name="chev" size={12} style={{ transform: "rotate(180deg)" }} />返回素材库
+          </a>
+
+          <div className="card card-pad" style={{ marginBottom: 14 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 16, flexWrap: "wrap" }}>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                  <span className="idcell" style={{ fontSize: 15 }}>{source.name}</span>
+                  {parsed ? <span className="pill pill-ok"><I name="check" size={12} />已解析</span> : <span className="pill pill-muted">未解析</span>}
+                  <span className="badge">{source.type === "url" ? "直链" : source.type === "dvd" ? "DVD" : "本地"}</span>
+                </div>
+                <div className="faint" style={{ marginTop: 5, fontSize: 12, fontFamily: "var(--font-mono)" }}>{source.path}</div>
+              </div>
+              <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
+                <button className="btn btn-secondary" onClick={() => onRemove(source.id)}><I name="trash" size={14} />移除</button>
+                <button className="btn btn-primary" onClick={() => onEdit(source)} data-od-id="btn-src-edit"><I name="film" size={14} />去剪辑</button>
+              </div>
+            </div>
+
+            <div className="probe-grid">
+              <div className="kv"><span className="k">时长</span><span className="v">{source.durLabel || "—"}</span></div>
+              <div className="kv"><span className="k">分辨率</span><span className="v">{source.res}</span></div>
+              <div className="kv"><span className="k">帧率</span><span className="v">{source.fps === "—" ? "—" : source.fps + " fps"}</span></div>
+              <div className="kv"><span className="k">体积</span><span className="v">{source.size}</span></div>
+              <div className="kv"><span className="k">音频</span><span className="v">{source.audio}</span></div>
+              <div className="kv"><span className="k">语种</span><span className="v">{source.lang === "—" ? "—" : source.lang.toUpperCase()}</span></div>
+              {source.shots != null && <div className="kv"><span className="k">镜头切点</span><span className="v">{source.shots}</span></div>}
+              {source.asr && <div className="kv"><span className="k">ASR</span><span className="v">{source.asr.words != null ? source.asr.words + " 词 / " + source.asr.blocks + " 块" : "判空（无语音）"}</span></div>}
+              {source.segmentsTotal > 0 && <div className="kv"><span className="k">分段</span><span className="v">{source.segmentsTotal} 段 · 均长 {source.avgSeg}s</span></div>}
+            </div>
+          </div>
+
+          <div className="card" data-od-id="source-segments">
+            <div className="card-head">
+              <div className="card-title">分段信息<span className="sub">{source.note || ""}</span></div>
+              {source.segmentsTotal > 0 && <span className="mono faint" style={{ fontSize: 12 }}>共 {source.segmentsTotal} 段</span>}
+            </div>
+            {parsed && segs.length ? (
+              <table className="ds">
+                <thead>
+                  <tr><th style={{ width: 34 }}></th><th style={{ width: 48 }}>#</th><th>时间范围</th><th className="r">时长</th><th>描述</th><th>叙事角色</th><th className="r">覆盖率</th></tr>
+                </thead>
+                <tbody>
+                  {segs.map((s, i) => (
+                    <Fragment key={s.idx}>
+                      <tr className={"seg-row" + (expanded === i ? " expanded" : "")} onClick={() => setExpanded(expanded === i ? null : i)} data-od-id={"seg-row-" + s.idx}>
+                        <td className="c"><span className="chev"><I name="chev" size={12} /></span></td>
+                        <td className="mono">{String(s.idx).padStart(2, "0")}</td>
+                        <td className="mono" style={{ whiteSpace: "nowrap" }}>{s.start} – {s.end}</td>
+                        <td className="r">{s.dur}s</td>
+                        <td className="muted" style={{ maxWidth: 380 }}>{s.summary}</td>
+                        <td><span className="badge">{s.role}</span></td>
+                        <td className="r">{s.coverage != null ? <span className={s.coverage >= 0.7 ? "pill pill-ok" : "pill pill-warn"}>{s.coverage.toFixed(2)}</span> : <span className="faint">—</span>}</td>
+                      </tr>
+                      {expanded === i && (
+                        <tr className="seg-detail" data-od-id={"seg-detail-" + s.idx}>
+                          <td colSpan={7}>
+                            <div className="seg-expand">
+                              <div className="seg-reason"><span className="rk">描述</span><span className="rv">{s.summary}</span></div>
+                              <div className="seg-reason"><span className="rk">裁切理由</span><span className="rv">{s.reason}</span></div>
+                              <div className="seg-sigs">
+                                {s.sig.map(([nm, sc]) => (
+                                  <div className="seg-sig" key={nm}>
+                                    <div className="ss-top"><span className="nm">{nm}</span><span className="vl">{sc.toFixed(2)}</span></div>
+                                    <div className="sig-bar"><span style={{ width: (sc * 100) + "%" }} /></div>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <div className="empty" style={{ padding: "44px 20px" }}>该素材尚未解析，暂无分段数据 · 点击右上角「去剪辑」跑一次流水线</div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    function TimelineStrip({ blocks, total }) {
+      const palette = ["oklch(55% 0.14 145)", "oklch(55% 0.13 250)", "oklch(65% 0.14 75)", "oklch(55% 0.18 25)", "oklch(55% 0.15 300)", "oklch(60% 0.11 190)"];
+      const segs = [...new Set(blocks.map((b) => b.seg))];
+      const colorOf = (seg) => palette[segs.indexOf(seg) % palette.length];
+      let acc = 0;
+      const ticks = [0, Math.round(total / 4), Math.round(total / 2), Math.round(total * 3 / 4), total];
+      return (
+        <div>
+          <div className="tl-ruler">
+            {ticks.map((t) => <span key={t} style={{ left: (t / total * 100) + "%" }}>{t}s</span>)}
+          </div>
+          <div className="tl-strip" style={{ marginTop: 6 }}>
+            {blocks.map((b, i) => {
+              const left = acc / total * 100;
+              acc += b.t;
+              const w = b.t / total * 100;
+              return <div key={i} className="tl-block" style={{ left: left + "%", width: w + "%", background: colorOf(b.seg), opacity: 0.85, borderRight: "1px solid rgba(0,0,0,0.25)" }} title={b.seg + " · " + b.t + "s"} />;
+            })}
+          </div>
+          <div className="tl-legend">
+            {segs.map((s) => <span key={s}><span className="sw" style={{ background: colorOf(s) }} />{s}</span>)}
+          </div>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+</html>

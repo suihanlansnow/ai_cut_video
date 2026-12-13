@@ -167,14 +167,24 @@ s.t. 段 ≥ 3 句、8s ≤ 段长 ≤ 90s
 
 ## HTTP API
 
+完整字段与示例见 [SQLite 数据接口文档](docs/SQLite数据接口文档.md)，启动后可访问 `/docs` 查看 Swagger。
+
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/health` | 服务状态、runs 目录、LLM/ASR 配置摘要 |
-| POST | `/jobs` | 提交作业：`url`、`instruction`、`target_duration`、`ratio`、`must_include` |
-| GET | `/jobs/{job_id}` | 查询状态与进度事件，成功附 `latency` |
-| GET | `/jobs/{job_id}/trace` | 该作业的完整 span 列表 |
+| GET | `/health` | 服务状态、runs 目录、库文件路径、LLM/ASR 配置摘要 |
+| POST | `/jobs` | 提交作业：`url`、`instruction`、`target_duration`、`ratio`、`must_include`、`no_edit`、`narration` |
+| GET | `/jobs` | 作业列表：`status`、`q`、`limit`、`offset` |
+| GET / PATCH / DELETE | `/jobs/{job_id}` | 查询（含 `stages` / `artifacts` / `descriptions` / `timeline` / `trace`）、局部更新、删除 |
+| GET / PUT | `/jobs/{job_id}/stages` | 11 个阶段状态与耗时；`PATCH .../stages/{stage_key}` 单点更新 |
+| GET / POST | `/jobs/{job_id}/artifacts` | 产物清单与单条写入 |
+| GET / PUT | `/jobs/{job_id}/descriptions`、`/timeline` | 分段理解与时间轴整体替换 |
+| GET | `/jobs/{job_id}/trace` | 原始 span 列表（历史作业回退到库内精简 trace） |
 | GET | `/jobs/{job_id}/output` | 下载成片 mp4 |
-| GET | `/stats?last=50` | 跨运行性能统计 |
+| POST | `/jobs/{job_id}/repair` | 定点修复描述：`threshold`、`indices` |
+| GET / PATCH / POST | `/config`、`/config/{key}`、`/config/reload` | 配置读取、回写（`AICUT_*` 环境变量优先）、补齐默认项 |
+| GET | `/stats?last=50&unit=s&shape=client` | 跨运行性能统计（可返回客户端形状） |
+| CRUD | `/sources`、`/sources/{id}/segments` | 素材与分段 |
+| CRUD | `/settings`、`/settings/{key}` | 键值设置 |
 
 ```bash
 curl -X POST http://127.0.0.1:8000/jobs \
@@ -281,11 +291,73 @@ runs/run_<时间戳>_<hash>/
 
 ---
 
+## Flutter 客户端（app/）
+
+`app/` 是按 `res/mixcut-studio.html` 设计稿复刻的桌面/移动端控制台，与 Python 流水线共用同一套概念（素材、分段、11 个流水线阶段、产物、trace、性能统计）。
+
+### 运行
+
+```bash
+cd app
+flutter pub get
+flutter run -d windows        # 或 -d <android 设备>
+```
+
+- 需要 Flutter 3.50+（本仓库验证版本 3.50.3 / Dart 3.14.3）。该 SDK 已将 `package:flutter/material.dart` 标记为 deprecated，工程统一使用 `material_ui`。
+- 首次启动自动建库并写入演示数据（3 个素材、24 条分段、6 个作业、33 项配置、9 条性能统计），因此**不启动后端也能完整浏览 UI**。
+
+### 与后端的关系
+
+| 能力 | 在线（`python main.py serve --port 8000`） | 离线 |
+| --- | --- | --- |
+| 健康探活 | `GET /health`（12s 轮询，侧边栏显示 Ollama / faster-whisper / 作业服务三盏灯） | 标记「本地模式」 |
+| 新建作业 | `POST /jobs` 真实提交，回填 run_id | 写入本地 `jobs` 表，`meta` 记录「模式：本地记录」 |
+| 作业详情 | `GET /jobs/{id}`、`/stages`、`/descriptions`、`/timeline`、`/trace`、`/stats` | 读 SQLite 快照 |
+| 描述修复 | `POST /jobs/{id}/repair` 在线重写不达标分段 | 界面也可只做本地标记 |
+
+### SQLite 设计
+
+单文件库 `mixcut.db` 固定放在**工程目录**的 `work/mixcut.db`：客户端从当前目录 / exe 所在目录向上找工程根（同时存在 `main.py` 与 `aicut/`），后端直接用 `cfg.work_dir`。两侧共用同一份库，均开 WAL；客户端找不到工程根时退回系统应用支持目录（Android 用 `getDatabasesPath()`），桌面端通过 `sqflite_common_ffi` 打开。表结构：
+
+| 表 | 主键 | 说明 |
+| --- | --- | --- |
+| `sources` | `id` | 素材：规格、时长、镜头数、分段数、ASR 指标 |
+| `segments` | `(source_id, idx)` | 分段：时间区间、标题、摘要、coverage、角色、边界信号（JSON） |
+| `jobs` | `id` | 作业：输入、指令、目标时长/比例、状态、当前阶段、meta / output / descriptions / timeline / trace（JSON 列） |
+| `stages` | `(job_id, key)` | 11 个阶段的状态与耗时，读取时按 `kStages` 归一排序 |
+| `artifacts` | `(job_id, name)` | 产物清单，`is_output` 标记成片 |
+| `config_entries` | `key` | 配置项：分组、类型、当前值、默认值、说明 |
+| `stats` | `label` | 分阶段 p50 / p95 / max |
+| `settings` | `key` | 键值设置（API 地址、界面偏好等） |
+
+种子数据由 `lib/data/seed.dart` 生成，写入逻辑见 `lib/data/database.dart` 的 `seedIfEmpty()`（幂等）。
+
+### 目录
+
+```
+app/lib/
+├── app.dart              路由与主题
+├── main.dart             入口
+├── theme/tokens.dart     设计令牌（颜色/字号/圆角/等宽数字）
+├── data/                 models / database / seed / api_client
+├── state/app_state.dart  全局状态（导航、Toast、作业提交、健康检查）
+├── widgets/              primitives / table / shell
+└── screens/              12 个页面：overview、new、job、media、source、runs、stats、config、repair、api、cli、system
+```
+
+### 平台限制
+
+- **Web 不支持**：`sqflite` 无 Web 实现，`AppDb` 在 Web 下直接抛 `UnsupportedError`；目标平台为 Windows 桌面与 Android。
+- 修复描述、真实渲染、模型探活均依赖后端，客户端只负责展示与触发。
+
+---
+
 ## 文档
 
 - [系统功能说明](docs/系统功能说明.md) —— 面向使用：能力清单、CLI/API、配置、产物
 - [技术实现说明](docs/技术实现说明.md) —— 面向二次开发：算法细节、复杂度、降级矩阵
 - [代码审查报告](docs/代码审查报告.md) —— 12 条问题与修复建议（含 1 个高危）
+- [SQLite 数据接口文档](docs/SQLite数据接口文档.md) —— 客户端 8 张表与后端 HTTP 资源的映射、字段字典、待补齐清单
 
 ---
 
@@ -317,6 +389,8 @@ ai_cut_video/
 ├── main.py                 CLI 入口
 ├── requirements.txt
 ├── aicut/                  核心包（见上表）
+├── app/                    Flutter 客户端（Windows / Android，SQLite 本地库）
+├── res/                    UI 设计稿（mixcut-studio.html、DESIGN-MANIFEST.json）
 ├── docs/                   功能、实现与审查文档
 ├── runs/                   运行产物（不入库）
 ├── work/                   中间工作区（不入库）

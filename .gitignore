@@ -41,6 +41,7 @@ data/
 # 保留文档中可能引用的少量图片（如需，按路径单独放行）
 !docs/**/*.png
 !docs/**/*.jpg
+!res/**/*.png
 
 # ---- 其它 ----
 .screenshots/
