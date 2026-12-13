@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import bisect
 import math
 from collections import Counter
 from dataclasses import dataclass, field
@@ -28,6 +29,10 @@ INCOMPLETE_END = (
     "第三", "最后", "而且", "不过", "如果", "虽然", "也就是", "：", "，", "、",
 )
 STEP_MARKERS = ("第一步", "第二步", "第三步", "第四步", "首先", "其次", "再次", "接着", "最后", "第一", "第二", "第三")
+# 步骤链的边界：最多延续 6 步，单步不超过 25s（列表项通常很短，长段说明已经离开列表）
+_STEP_GROUP_MAX = 6
+_STEP_SEG_MAX_S = 25.0
+_STEP_START_MARKERS = {"第一步", "首先", "第一"}
 
 
 @dataclass
@@ -121,12 +126,12 @@ def boundary_scores(
         right = _bigrams(nxt["text"] + (blocks[i + 2]["text"] if i + 2 < n else ""))
         topic_sig = max(0.0, min(1.0, 1.0 - _cos(left, right)))
 
-        # 4) 镜头切换
+        # 4) 镜头切换（切点已排序，二分定位区间，避免逐点扫描）
         shot_sig = 0.0
-        for cut in shots:
-            if cur["end"] - 0.4 <= cut <= nxt["start"] + 0.4:
+        if shots:
+            pos = bisect.bisect_left(shots, cur["end"] - 0.4)
+            if pos < len(shots) and shots[pos] <= nxt["start"] + 0.4:
                 shot_sig = 1.0
-                break
 
         # 5) 能量突变（停顿后重新起势）
         energy_sig = 0.0
@@ -315,6 +320,10 @@ def segment_blocks(
         text = "".join(b["text"] for b in seg_blocks)
         boundary = 1.0 if i == n - 1 else scores[i] if i < len(scores) else 0.5
         gid, step = groups.get(idx, (None, None))
+        flags = flags_by_idx.get(idx, [])
+        if blocks[i]["end"] - blocks[j]["start"] > cfg.max_segment_s:
+            # 单个超长块无法再切，显式标记供下游感知
+            flags.append("oversized_single_block")
         seg = Segment(
             segment_id=f"seg{idx:04d}",
             start=float(seg_blocks[0]["start"]),
@@ -322,7 +331,7 @@ def segment_blocks(
             block_ids=[b["block_id"] for b in seg_blocks],
             text=text,
             boundary_confidence=float(boundary),
-            integrity_flags=flags_by_idx.get(idx, []),
+            integrity_flags=flags,
             group_id=gid,
             step_index=step,
         )
@@ -349,9 +358,25 @@ def _detect_step_groups(
             if hit:
                 break
         if hit:
-            group_counter += 1
-            result[k] = (f"grp{group_counter:02d}", 1)
+            prev = result.get(k - 1) if k > 0 else None
+            dur = blocks[i]["end"] - blocks[j]["start"]
+            # 「其次/再次/最后」紧跟在上一步之后时归入同一组；「首先/第一步」永远开新组
+            can_continue = (
+                prev is not None
+                and hit not in _STEP_START_MARKERS
+                and (prev[1] or 0) < _STEP_GROUP_MAX
+                and dur <= _STEP_SEG_MAX_S
+            )
+            if can_continue:
+                result[k] = (prev[0], (prev[1] or 1) + 1)
+            elif hit in _STEP_START_MARKERS:
+                group_counter += 1
+                result[k] = (f"grp{group_counter:02d}", 1)
+            # 列表中途达到上限：直接结束该组，不再新开
         elif k > 0 and (k - 1) in result:
             gid, step = result[k - 1]
-            result[k] = (gid, (step or 1) + 1)
+            # 有界延续：超过步数上限或遇到长段就结束，避免把列表之后的正文全吞进同一组
+            dur = blocks[i]["end"] - blocks[j]["start"]
+            if (step or 0) < _STEP_GROUP_MAX and dur <= _STEP_SEG_MAX_S:
+                result[k] = (gid, (step or 1) + 1)
     return result

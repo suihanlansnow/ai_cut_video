@@ -18,9 +18,22 @@ from .tracing import aggregate_stats, read_trace
 
 app = FastAPI(title="AI 智能混剪", version="0.1.0")
 _cfg = load_config()
-_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="aicut")
+# 只能串行：一次运行会占满 GPU（whisper + 7B），并发会互相抢显存导致双双失败
+_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="aicut")
 _jobs: dict[str, dict[str, Any]] = {}
+_jobs_max = 50
 _lock = threading.Lock()
+
+
+def _prune_jobs() -> None:
+    """只保留最近 50 条已结束的作业状态，避免内存无限增长。"""
+    with _lock:
+        overflow = len(_jobs) - _jobs_max
+        if overflow <= 0:
+            return
+        finished = [jid for jid, j in _jobs.items() if j["status"] in {"success", "failed"}]
+        for jid in finished[:overflow]:
+            _jobs.pop(jid, None)
 
 
 class JobRequest(BaseModel):
@@ -55,6 +68,7 @@ def create_job(req: JobRequest) -> dict[str, Any]:
             "error": None,
             "progress": [],
         }
+    _prune_jobs()
     _executor.submit(_run_job, job_id, req)
     return {"job_id": job_id, "status": "queued"}
 

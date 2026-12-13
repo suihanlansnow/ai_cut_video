@@ -9,6 +9,7 @@ from typing import Any
 
 from .config import Config
 from .llm import LLMClient, LLMUnavailable
+from .render import TRANSITION_FRAMES as _TRANSITION_FRAMES
 from .tracing import Tracer
 from .understand import TextIndex
 
@@ -699,9 +700,6 @@ def validate_timeline(
 
 def _near_any(value: float, points: list[float], tol: float = 0.08) -> bool:
     return any(abs(value - p) <= tol for p in points)
-
-
-_TRANSITION_FRAMES = {"cut": 1, "match_cut": 5, "dissolve": 9, "fade": 15}
 
 
 def _estimate_overlap(

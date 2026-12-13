@@ -148,14 +148,16 @@ def run_pipeline(
         # 4. ASR
         notify("asr")
         asr_engine = speech.ASREngine(cfg)
-        asr = asr_engine.transcribe(samples, 16000, tracer)
+        try:
+            asr = asr_engine.transcribe(samples, 16000, tracer)
+        finally:
+            # 无论成功、无语音还是抛错，都把 ASR 显存还给 GPU，避免残留权重拖慢或 OOM 后续任务
+            asr_engine.unload()
+            tracer.log("asr_unloaded", note="释放显存给大模型")
         _write_json(run_dir / "asr.json", asr)
         if not asr["blocks"]:
             raise ValueError("没有识别到有效语音，无法分段")
         tracer.metric("blocks", len(asr["blocks"]))
-        # 释放 ASR 显存，给 3B/7B 模型腾空间
-        asr_engine.unload()
-        tracer.log("asr_unloaded", note="释放显存给大模型")
 
         # 5. 语义分段
         notify("segment")
@@ -175,6 +177,22 @@ def run_pipeline(
         llm.warmup()
         seg_dicts = [s.to_dict() for s in segs]
         descriptions = understand.describe_segments(seg_dicts, cfg, llm, tracer)
+        # 覆盖率不达标的段做一次定向修复：避免「摘要是模型自己编的」却带着 degraded=False 进入下游
+        low = [
+            d
+            for d in descriptions
+            if d["coverage"] < understand.COVERAGE_TARGET or not d.get("key_points")
+        ]
+        if low:
+            notify("describe_repair", {"targets": len(low)})
+            descriptions, repair_stats = understand.repair_descriptions(
+                seg_dicts, descriptions, cfg, llm, tracer
+            )
+            tracer.metric(
+                "description_repaired", repair_stats["llm_fixed"] + repair_stats["rule_fixed"]
+            )
+            if repair_stats["unfixed"]:
+                tracer.degrade("describe", f"{repair_stats['unfixed']} 段描述修复未达标")
         _write_json(run_dir / "descriptions.json", descriptions)
         covered = sum(1 for d in descriptions if d["coverage"] >= 0.5 and not d["degraded"])
         tracer.metric("description_covered", covered)

@@ -62,6 +62,8 @@ def download_video(url: str, dest: Path, cfg: Config, tracer: Tracer) -> dict[st
     prefer_no_proxy = _is_loopback(url)
     with tracer.span("download", "http_stream", budget_s=cfg.budget.download_s) as sp:
         errors: list[str] = []
+        content_type = ""
+        content_length = 0
         for attempt, use_proxy in enumerate((not prefer_no_proxy, prefer_no_proxy)):
             try:
                 sha = hashlib.sha256()
@@ -98,6 +100,8 @@ def download_video(url: str, dest: Path, cfg: Config, tracer: Tracer) -> dict[st
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"{'代理' if use_proxy else '直连'}：{type(exc).__name__} {exc}")
         if errors:
+            # 失败时清理半成品，避免后续误用残缺文件
+            dest.unlink(missing_ok=True)
             raise RuntimeError("视频下载失败｜" + "；".join(errors))
         elapsed = time.perf_counter() - started
         sp.attrs.update(

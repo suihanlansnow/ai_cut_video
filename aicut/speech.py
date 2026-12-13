@@ -251,8 +251,20 @@ def build_blocks(
         elif next_gap >= hard_pause and text_len >= min_chars * 2:
             flush()
         elif text_len >= max_chars:
-            # 兜底：过长且无标点时，找最近的停顿断开
-            flush()
+            # 软上限：优先在最近的词间停顿处断开，宁可轻微超长，也不切在分句中间
+            cut_idx = -1
+            for k in range(len(current) - 2, 0, -1):
+                if current[k + 1].start - current[k].end >= soft_pause:
+                    cut_idx = k
+                    break
+            if cut_idx > 0:
+                keep = current[cut_idx + 1 :]
+                del current[cut_idx + 1 :]
+                flush()
+                current.extend(keep)
+            elif text_len >= int(max_chars * 1.5):
+                # 极端情况（整段没有任何停顿）才硬切
+                flush()
     flush()
 
     for idx, b in enumerate(blocks):
