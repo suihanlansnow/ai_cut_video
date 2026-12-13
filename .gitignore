@@ -1,0 +1,55 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ---- 运行产物（体积大，不入库）----
+runs/
+work/
+downloads/
+models/
+data/
+
+# ---- 媒体文件 ----
+*.mp4
+*.mkv
+*.avi
+*.mov
+*.flv
+*.wmv
+*.vob
+*.ts
+*.m2ts
+*.wav
+*.mp3
+*.m4a
+*.aac
+*.flac
+*.srt
+*.ass
+*.jpg
+*.jpeg
+*.png
+*.webp
+
+# 保留文档中可能引用的少量图片（如需，按路径单独放行）
+!docs/**/*.png
+!docs/**/*.jpg
+
+# ---- 其它 ----
+.screenshots/
+*.log
+*.tmp
+*.bak
+descriptions.before_repair.json
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.code-workspace

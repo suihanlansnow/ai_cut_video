@@ -1,0 +1,18 @@
+# 默认按文本处理，统一换行，避免 Windows/Linux 差异
+* text=auto eol=lf
+
+# Python
+*.py text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.json text eol=lf
+
+# 二进制（禁止 diff 与换行转换）
+*.mp4 binary
+*.mkv binary
+*.wav binary
+*.mp3 binary
+*.jpg binary
+*.png binary
+*.pt binary
+*.bin binary
