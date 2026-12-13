@@ -115,6 +115,8 @@ class RenderConfig:
     fast_cuts: bool = field(default_factory=lambda: _env_bool("RENDER_FAST_CUTS", False))
     # 视频与音频分两条 ffmpeg 并行处理，再无损封装；关闭则退回单进程拼接
     parallel_av: bool = field(default_factory=lambda: _env_bool("RENDER_PARALLEL_AV", True))
+    # pad：等比缩放后补黑边；fill：等比放大后裁剪铺满（会切掉部分画面）
+    scale_mode: str = field(default_factory=lambda: _env_str("RENDER_SCALE_MODE", "pad"))
     loudness_lufs: float = field(default_factory=lambda: _env_float("RENDER_LUFS", -14.0))
     handle_ms: int = field(default_factory=lambda: _env_int("RENDER_HANDLE_MS", 150))
     audio_rate: int = 48000

@@ -191,11 +191,19 @@ def _extract_clip(
     start = float(item["src_in"])
     dur = float(item["duration"])
     fade_st = max(dur - 0.3, 0.0)
-    vf = (
-        f"scale={cfg.render.width}:{cfg.render.height}:force_original_aspect_ratio=decrease,"
-        f"pad={cfg.render.width}:{cfg.render.height}:(ow-iw)/2:(oh-ih)/2:color=black,"
-        f"fps={cfg.render.fps},setsar=1"
-    )
+    if (cfg.render.scale_mode or "pad").lower() == "fill":
+        # 铺满画幅：等比放大后居中裁剪，避免黑边但会切掉画面边缘
+        vf = (
+            f"scale={cfg.render.width}:{cfg.render.height}:force_original_aspect_ratio=increase,"
+            f"crop={cfg.render.width}:{cfg.render.height},"
+            f"fps={cfg.render.fps},setsar=1"
+        )
+    else:
+        vf = (
+            f"scale={cfg.render.width}:{cfg.render.height}:force_original_aspect_ratio=decrease,"
+            f"pad={cfg.render.width}:{cfg.render.height}:(ow-iw)/2:(oh-ih)/2:color=black,"
+            f"fps={cfg.render.fps},setsar=1"
+        )
     if end_fade:
         # 直拷拼接无法在成片上再做淡出，把片尾淡出提前烘进最后一段
         vf += f",fade=t=out:st={fade_st:.3f}:d=0.3"

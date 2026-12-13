@@ -8,6 +8,7 @@ import platform
 import shutil
 import sys
 import traceback
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -74,6 +75,17 @@ def run_pipeline(
     run_dir.mkdir(parents=True, exist_ok=True)
     target_s = float(target_s or cfg.edit.target_duration_s)
     must_include = must_include or []
+    # 输出画幅跟随请求比例，避免横屏素材被强塞进竖屏画布
+    ratio_sizes = {
+        "9:16": (1080, 1920),
+        "16:9": (1920, 1080),
+        "1:1": (1080, 1080),
+        "4:5": (1080, 1350),
+        "4:3": (1440, 1080),
+        "3:4": (1080, 1440),
+    }
+    if ratio in ratio_sizes:
+        cfg = replace(cfg, render=replace(cfg.render, width=ratio_sizes[ratio][0], height=ratio_sizes[ratio][1]))
 
     tracer = Tracer(run_id, run_dir)
     llm = LLMClient(cfg.llm, tracer)

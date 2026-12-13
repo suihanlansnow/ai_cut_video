@@ -86,6 +86,7 @@ DEFAULT_CONFIG: list[dict[str, Any]] = [
     {"key": "RENDER_CLIP_WORKERS", "group_name": "剪辑 / 渲染", "label": "切片并行度", "env": "RENDER_*", "type": "text", "value": "4", "descr": "1 = 串行", "sort": 53},
     {"key": "RENDER_FAST_CUTS", "group_name": "剪辑 / 渲染", "label": "快速拼接", "env": "RENDER_*", "type": "bool", "value": "false", "descr": "全部硬切 + concat 直拷（无转场）", "sort": 54},
     {"key": "RENDER_PARALLEL_AV", "group_name": "剪辑 / 渲染", "label": "音视频并行拼接", "env": "RENDER_*", "type": "bool", "value": "true", "descr": "视频/音频分轨并行后封装", "sort": 55},
+    {"key": "RENDER_SCALE_MODE", "group_name": "剪辑 / 渲染", "label": "缩放模式", "env": "RENDER_*", "type": "text", "value": "pad", "descr": "pad 补黑边 / fill 裁剪铺满", "sort": 56},
 ]
 
 SCHEMA = [
