@@ -26,7 +26,7 @@ class LLMClient:
             timeout=httpx.Timeout(cfg.timeout_s, connect=10.0),
         )
         self._available: bool | None = None
-        self._warm = False
+        self._warmed: set[str] = set()
         self._models: set[str] = set()
 
     # ---------- 健康检查 ----------
@@ -53,9 +53,10 @@ class LLMClient:
             self._available = False
         return self._available
 
-    def warmup(self) -> None:
+    def warmup(self, model: str | None = None) -> None:
         """预热模型，避免首次推理把加载时间算进业务环节。"""
-        if self._warm or not self.available():
+        name = model or self.cfg.model
+        if name in self._warmed or not self.available():
             return
         try:
             self._post(
@@ -65,10 +66,17 @@ class LLMClient:
                 name="warmup",
                 num_predict=8,
                 temperature=0.0,
+                model=name,
             )
-            self._warm = True
+            self._warmed.add(name)
         except Exception as exc:  # noqa: BLE001
             self.tracer.degrade("llm_warmup", f"预热失败：{exc}")
+
+    def has_model(self, model: str) -> bool:
+        """本地是否真的存在该模型；不做跨模型回落，避免把图像交给文本模型。"""
+        if not model or not self.available():
+            return False
+        return any(n == model or n.startswith(model) for n in self._models)
 
     def release(self, model: str) -> None:
         """释放指定模型的显存；用于切换 3b/7b 前避免两者同时驻留导致层被挤到 CPU。"""
@@ -125,14 +133,19 @@ class LLMClient:
         attempts: int = 2,
         model: str | None = None,
         schema: dict[str, Any] | None = None,
+        images: list[str] | None = None,
+        repeat_penalty: float | None = None,
     ) -> dict[str, Any]:
         if not self.available():
             raise LLMUnavailable("本地大模型不可用")
         resolved = self.resolve_model(model)
-        messages = [
+        messages: list[dict[str, Any]] = [
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ]
+        # Ollama 多模态：images 挂在 user 消息上，值为 base64（不带 data URL 前缀）
+        if images:
+            messages[1]["images"] = list(images)
         last_err: Exception | None = None
         for i in range(attempts):
             try:
@@ -146,6 +159,7 @@ class LLMClient:
                     attempt=i + 1,
                     model=resolved,
                     schema=schema,
+                    repeat_penalty=repeat_penalty,
                 )
                 data = _parse_json(text)
                 if data is not None:
@@ -162,7 +176,7 @@ class LLMClient:
 
     def _post(
         self,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         json_mode: bool,
         stage: str,
         name: str,
@@ -171,18 +185,23 @@ class LLMClient:
         attempt: int = 1,
         model: str | None = None,
         schema: dict[str, Any] | None = None,
+        repeat_penalty: float | None = None,
     ) -> tuple[str, dict[str, Any]]:
         model_name = model or self.cfg.model
+        options: dict[str, Any] = {
+            "temperature": self.cfg.temperature if temperature is None else temperature,
+            "num_ctx": self.cfg.num_ctx,
+            "num_predict": num_predict or self.cfg.num_predict,
+        }
+        # 3B 级视觉模型在结构化输出下容易进重复循环，必须显式加惩罚
+        if repeat_penalty and repeat_penalty > 0:
+            options["repeat_penalty"] = repeat_penalty
         payload: dict[str, Any] = {
             "model": model_name,
             "messages": messages,
             "stream": False,
             "keep_alive": self.cfg.keep_alive,
-            "options": {
-                "temperature": self.cfg.temperature if temperature is None else temperature,
-                "num_ctx": self.cfg.num_ctx,
-                "num_predict": num_predict or self.cfg.num_predict,
-            },
+            "options": options,
         }
         if json_mode:
             # 传 schema 时由 Ollama 的语法约束保证输出结构；否则退回普通 JSON 模式

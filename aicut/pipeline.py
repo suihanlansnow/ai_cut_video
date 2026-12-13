@@ -46,6 +46,31 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _attach_visual_context(segments: list[dict[str, Any]], units: list[dict[str, Any]]) -> None:
+    """把镜头单元的统计信息挂到分段上，供视觉描述使用。"""
+    by_id = {u["block_id"]: u for u in units}
+    for seg in segments:
+        picked = [by_id[b] for b in seg.get("block_ids", []) if b in by_id]
+        if not picked:
+            continue
+        n = len(picked)
+        frames = [
+            (float(u["frame_t"]), str(u["frame"]))
+            for u in picked
+            if u.get("frame_t") is not None and u.get("frame")
+        ]
+        seg["visual"] = {
+            "units": n,
+            "brightness": round(sum(float(u.get("brightness", 0.0)) for u in picked) / n, 4),
+            "motion": round(sum(float(u.get("motion", 0.0)) for u in picked) / n, 4),
+            "detail": round(sum(float(u.get("detail", 0.0)) for u in picked) / n, 4),
+            "frames": [t for t, _ in frames],
+            # 视觉大模型按帧调用，需要带上落盘路径，时间戳与路径一一对应
+            "frame_files": [p for _, p in frames],
+        }
+
+
+
 def _versions() -> dict[str, Any]:
     v: dict[str, Any] = {"python": sys.version.split()[0], "platform": platform.platform()}
     for name in ("faster_whisper", "ctranslate2", "numpy", "httpx"):
@@ -132,79 +157,137 @@ def run_pipeline(
         _write_json(run_dir / "probe.json", info)
         if info["duration"] <= 0:
             raise ValueError("视频时长为 0，无法处理")
-        if not info["has_audio"]:
-            raise ValueError("素材没有音轨，当前版本无法做语音分段")
+        has_audio = bool(info["has_audio"])
+        if not has_audio:
+            tracer.log("visual_branch", note="素材无音轨，切换到纯画面分段")
 
-        # 3. 音频与镜头解析
-        notify("audio")
-        samples = media.extract_pcm(source_path, cfg, tracer)
-        times, db = media.frame_energy(samples, 16000)
-        pauses = media.detect_pauses(times, db)
-        bpm = media.estimate_bpm(samples, 16000)
-        _write_json(
-            run_dir / "audio.json",
-            {
-                "pauses": len(pauses),
-                "pause_total_s": round(sum(p[2] for p in pauses), 2),
-                "bpm": bpm,
-                "energy_frames": int(len(times)),
-            },
-        )
-        tracer.metric("pause_count", len(pauses))
-        tracer.metric("bpm", bpm)
+        # 3. 音频与镜头解析（无音轨时只保留镜头信号）
+        pauses: list[tuple[float, float, float]] = []
+        times: Any = None
+        db: Any = None
+        bpm = 0.0
+        if has_audio:
+            notify("audio")
+            samples = media.extract_pcm(source_path, cfg, tracer)
+            times, db = media.frame_energy(samples, 16000)
+            pauses = media.detect_pauses(times, db)
+            bpm = media.estimate_bpm(samples, 16000)
+            _write_json(
+                run_dir / "audio.json",
+                {
+                    "pauses": len(pauses),
+                    "pause_total_s": round(sum(p[2] for p in pauses), 2),
+                    "bpm": bpm,
+                    "energy_frames": int(len(times)),
+                },
+            )
+            tracer.metric("pause_count", len(pauses))
+            tracer.metric("bpm", bpm)
+        else:
+            _write_json(run_dir / "audio.json", {"pauses": 0, "bpm": 0.0, "note": "无音轨，走视觉分支"})
 
         notify("scene")
         shots = media.detect_scenes(source_path, cfg, tracer)
         _write_json(run_dir / "shots.json", {"cut_count": len(shots), "cuts": shots})
 
-        # 4. ASR
-        notify("asr")
-        asr_engine = speech.ASREngine(cfg)
-        try:
-            asr = asr_engine.transcribe(samples, 16000, tracer)
-        finally:
-            # 无论成功、无语音还是抛错，都把 ASR 显存还给 GPU，避免残留权重拖慢或 OOM 后续任务
-            asr_engine.unload()
-            tracer.log("asr_unloaded", note="释放显存给大模型")
+        # 4. ASR（仅音轨素材；有音轨但没识别到词时降级到视觉分支）
+        asr: dict[str, Any] = {"language": None, "blocks": []}
+        if has_audio:
+            notify("asr")
+            asr_engine = speech.ASREngine(cfg)
+            try:
+                asr = asr_engine.transcribe(samples, 16000, tracer)
+            finally:
+                # 无论成功、无语音还是抛错，都把 ASR 显存还给 GPU，避免残留权重拖慢或 OOM 后续任务
+                asr_engine.unload()
+                tracer.log("asr_unloaded", note="释放显存给大模型")
+            if not asr.get("blocks"):
+                tracer.log("asr_empty", note="有音轨但未识别到语音，降级为视觉分支")
+                has_audio = False
         _write_json(run_dir / "asr.json", asr)
-        if not asr["blocks"]:
-            raise ValueError("没有识别到有效语音，无法分段")
-        tracer.metric("blocks", len(asr["blocks"]))
 
-        # 5. 语义分段
-        notify("segment")
-        segs, scores = segment.segment_blocks(
-            asr["blocks"], shots, pauses, times, db, cfg.segment
-        )
+        # 5. 分段：语音分支用句子块，视觉分支用镜头单元
+        mode = "speech" if has_audio else "visual"
+        notify("segment", {"mode": mode})
+        visual_meta: dict[str, Any] = {}
+        if has_audio:
+            tracer.metric("blocks", len(asr["blocks"]))
+            segs, scores = segment.segment_blocks(
+                asr["blocks"], shots, pauses, times, db, cfg.segment
+            )
+            blocks = asr["blocks"]
+        else:
+            notify("visual", {"phase": "segment"})
+            sample_t, frames = media.sample_frames(source_path, cfg, tracer, info)
+            stats = media.frame_stats(sample_t, frames)
+            # ffmpeg 的 scene 打分在纯色卡片/录屏上几乎为 0，用采样帧的颜色跳变补检切点
+            extra_cuts = media.visual_cuts(sample_t, stats) if sample_t.size else []
+            if extra_cuts:
+                shots = sorted(set(shots) | set(extra_cuts))
+                _write_json(
+                    run_dir / "shots.json",
+                    {
+                        "cut_count": len(shots),
+                        "ffmpeg_cuts": len(shots) - len(extra_cuts),
+                        "visual_cuts": len(extra_cuts),
+                        "cuts": shots,
+                    },
+                )
+                tracer.metric("visual_cuts_extra", len(extra_cuts))
+            units = segment.build_visual_units(shots, info["duration"], cfg.vision.max_unit_s)
+            media.attach_unit_stats(units, sample_t, stats)
+            ocr_stats = media.ocr_units(source_path, units, cfg, tracer, run_dir / "frames")
+            scores = segment.visual_boundary_scores(units, cfg.vision)
+            segs, scores = segment.segment_visual(units, scores, cfg.vision)
+            blocks = units
+            visual_meta = {
+                "units": len(units),
+                "sampled_frames": int(sample_t.size),
+                "shot_count": len(shots),
+                "extra_cuts": len(extra_cuts),
+                "ocr": ocr_stats,
+            }
+            _write_json(run_dir / "visual.json", visual_meta)
+            tracer.metric("visual_units", len(units))
+            tracer.metric("visual_ocr_frames", ocr_stats.get("frames", 0))
         _write_json(
             run_dir / "segments.json",
-            {"count": len(segs), "boundary_scores": scores, "segments": [s.to_dict() for s in segs]},
+            {
+                "mode": mode,
+                "count": len(segs),
+                "boundary_scores": scores,
+                "segments": [s.to_dict() for s in segs],
+            },
         )
         tracer.metric("segments", len(segs))
         if not segs:
             raise ValueError("分段结果为空")
 
         # 6. 分段描述（此时 whisper 已释放显存，再把小模型加载进来）
-        notify("describe", {"segments": len(segs)})
+        notify("describe", {"segments": len(segs), "mode": mode})
         llm.warmup()
         seg_dicts = [s.to_dict() for s in segs]
-        descriptions = understand.describe_segments(seg_dicts, cfg, llm, tracer)
-        # 覆盖率不达标的段做一次定向修复：避免「摘要是模型自己编的」却带着 degraded=False 进入下游
-        low = [
-            d
-            for d in descriptions
-            if d["coverage"] < understand.COVERAGE_TARGET or not d.get("key_points")
-        ]
-        if low:
-            notify("describe_repair", {"targets": len(low)})
-            descriptions, repair_stats = understand.repair_descriptions(
-                seg_dicts, descriptions, cfg, llm, tracer
-            )
-            tracer.metric(
-                "description_repaired", repair_stats["llm_fixed"] + repair_stats["rule_fixed"]
-            )
-            if repair_stats["unfixed"]:
-                tracer.degrade("describe", f"{repair_stats['unfixed']} 段描述修复未达标")
+        if has_audio:
+            descriptions = understand.describe_segments(seg_dicts, cfg, llm, tracer)
+            # 覆盖率不达标的段做一次定向修复：避免「摘要是模型自己编的」却带着 degraded=False 进入下游
+            low = [
+                d
+                for d in descriptions
+                if d["coverage"] < understand.COVERAGE_TARGET or not d.get("key_points")
+            ]
+            if low:
+                notify("describe_repair", {"targets": len(low)})
+                descriptions, repair_stats = understand.repair_descriptions(
+                    seg_dicts, descriptions, cfg, llm, tracer
+                )
+                tracer.metric(
+                    "description_repaired", repair_stats["llm_fixed"] + repair_stats["rule_fixed"]
+                )
+                if repair_stats["unfixed"]:
+                    tracer.degrade("describe", f"{repair_stats['unfixed']} 段描述修复未达标")
+        else:
+            _attach_visual_context(seg_dicts, blocks)
+            descriptions = understand.describe_visual_segments(seg_dicts, cfg, llm, tracer)
         _write_json(run_dir / "descriptions.json", descriptions)
         covered = sum(1 for d in descriptions if d["coverage"] >= 0.5 and not d["degraded"])
         tracer.metric("description_covered", covered)
@@ -219,7 +302,7 @@ def run_pipeline(
 
             # 8. 召回
             notify("recall")
-            catalog = edit.build_block_catalog(seg_dicts, asr["blocks"], descriptions)
+            catalog = edit.build_block_catalog(seg_dicts, blocks, descriptions)
             _write_json(run_dir / "blocks.json", catalog)
             candidates = edit.recall_candidates(outline, catalog, cfg, tracer)
             _write_json(

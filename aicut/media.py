@@ -7,6 +7,7 @@ import json
 import re
 import shutil
 import subprocess
+import threading
 import time
 from dataclasses import dataclass, asdict
 from pathlib import Path
@@ -306,3 +307,271 @@ def detect_scenes(path: Path, cfg: Config, tracer: Tracer, threshold: float = 0.
         cuts = sorted({round(float(m), 3) for m in _SCENE_RE.findall(out.stderr)})
         sp.attrs.update({"cuts": len(cuts), "threshold": threshold})
     return cuts
+
+
+# ---------------------------------------------------------------- 视觉采样
+def sample_frames(
+    path: Path,
+    cfg: Config,
+    tracer: Tracer,
+    info: dict[str, Any],
+    max_frames: int = 4000,
+) -> tuple[np.ndarray, np.ndarray]:
+    """一次解码把全片压成低分辨率帧序列，返回 (times, frames[n,h,w,3])。
+
+    只用于画面变化分析：2fps / 160px 下 10 分钟素材约 1200 帧、内存 20MB 左右。
+    """
+    vcfg = cfg.vision
+    fps = float(vcfg.sample_fps)
+    width = int(vcfg.sample_width)
+    duration = float(info.get("duration") or 0.0)
+    src_w = int(info.get("width") or 0)
+    src_h = int(info.get("height") or 0)
+    if fps <= 0 or duration <= 0 or src_w <= 0 or src_h <= 0:
+        return np.zeros(0, dtype=np.float32), np.zeros((0, 1, 1, 3), dtype=np.uint8)
+    # 超长素材自动降采样率，避免帧序列把内存打满
+    if duration * fps > max_frames:
+        fps = max(round(max_frames / duration, 3), 0.1)
+    height = max(2, int(round(src_h * width / src_w / 2)) * 2)
+    cmd = [
+        cfg.ffmpeg,
+        "-v",
+        "error",
+        "-i",
+        str(path),
+        "-an",
+        "-vf",
+        f"fps={fps},scale={width}:{height}",
+        "-pix_fmt",
+        "rgb24",
+        "-f",
+        "rawvideo",
+        "-",
+    ]
+    with tracer.span(
+        "visual_sample", "ffmpeg_rawvideo", budget_s=cfg.budget.vision_s, fps=fps, width=width
+    ) as sp:
+        out = subprocess.run(cmd, capture_output=True, timeout=cfg.budget.vision_s)
+        if out.returncode != 0:
+            raise RuntimeError(f"视觉采样失败：{out.stderr.decode('utf-8', 'replace')[-500:]}")
+        frame_bytes = width * height * 3
+        buf = np.frombuffer(out.stdout, dtype=np.uint8)
+        n = buf.size // frame_bytes if frame_bytes else 0
+        frames = buf[: n * frame_bytes].reshape(n, height, width, 3)
+        times = ((np.arange(n, dtype=np.float32) + 0.5) / np.float32(fps)).astype(np.float32)
+        sp.attrs.update({"frames": int(n), "fps": fps, "resolution": f"{width}x{height}"})
+    return times, frames
+
+
+def frame_stats(times: np.ndarray, frames: np.ndarray) -> dict[str, np.ndarray]:
+    """逐帧统计亮度/细节/饱和度/帧间差与颜色直方图，作为视觉边界信号。"""
+    n = int(frames.shape[0])
+    empty = {
+        "brightness": np.zeros(n, dtype=np.float32),
+        "detail": np.zeros(n, dtype=np.float32),
+        "saturation": np.zeros(n, dtype=np.float32),
+        "motion": np.zeros(n, dtype=np.float32),
+        "hist": np.zeros((n, 48), dtype=np.float32),
+    }
+    if n == 0:
+        return empty
+    gray = frames.astype(np.float32).mean(axis=3)
+    brightness = gray.mean(axis=(1, 2)) / 255.0
+    detail = np.clip(gray.std(axis=(1, 2)) / 64.0, 0.0, 1.0)
+    saturation = (
+        frames.max(axis=3).astype(np.float32) - frames.min(axis=3).astype(np.float32)
+    ).mean(axis=(1, 2)) / 255.0
+    motion = np.zeros(n, dtype=np.float32)
+    if n > 1:
+        motion[1:] = np.abs(np.diff(gray, axis=0)).mean(axis=(1, 2)) / 32.0
+    motion = np.clip(motion, 0.0, 1.0)
+    hist = np.zeros((n, 48), dtype=np.float32)
+    for i in range(n):
+        for c in range(3):
+            counts, _ = np.histogram(frames[i, :, :, c], bins=16, range=(0, 256))
+            total = float(counts.sum()) or 1.0
+            hist[i, c * 16 : (c + 1) * 16] = counts / total
+    return {
+        "brightness": brightness.astype(np.float32),
+        "detail": detail.astype(np.float32),
+        "saturation": saturation.astype(np.float32),
+        "motion": motion,
+        "hist": hist,
+    }
+
+
+def visual_cuts(
+    times: np.ndarray,
+    stats: dict[str, np.ndarray],
+    hist_threshold: float = 0.22,
+    brightness_threshold: float = 0.12,
+) -> list[float]:
+    """从采样帧里补检镜头切点。
+
+    ffmpeg 的 scene/scdet 依赖亮度方差的块统计，纯色卡片、PPT、录屏这类
+    低细节画面的翻页常常得分接近 0，只靠它会漏掉大量真实切换。这里用颜色
+    直方图距离与亮度跳变兜底，精度受采样率限制（2fps 下约 ±0.5s）。
+    """
+    n = int(times.size)
+    if n < 2:
+        return []
+    hist = stats["hist"]
+    bright = stats["brightness"]
+    cuts: list[float] = []
+    for i in range(n - 1):
+        a = hist[i]
+        b = hist[i + 1]
+        na = float(np.linalg.norm(a))
+        nb = float(np.linalg.norm(b))
+        sim = float(np.dot(a, b) / (na * nb)) if na > 0 and nb > 0 else 0.0
+        jump = abs(float(bright[i + 1]) - float(bright[i]))
+        if (1.0 - sim) >= hist_threshold or jump >= brightness_threshold:
+            cuts.append(round(float(times[i + 1]), 3))
+    return cuts
+
+
+def attach_unit_stats(units: list[dict[str, Any]], times: np.ndarray, stats: dict[str, np.ndarray]) -> None:
+    """把逐帧统计聚合到镜头单元上，供边界打分与规则描述使用。"""
+    n = int(times.size)
+    for u in units:
+        if n == 0:
+            u.update({"brightness": 0.0, "detail": 0.0, "saturation": 0.0, "motion": 0.0})
+            u["hist"] = np.zeros(48, dtype=np.float32)
+            u["tokens"] = set()
+            continue
+        mask = (times >= u["start"]) & (times < u["end"])
+        if not mask.any():
+            mask = np.zeros(n, dtype=bool)
+            mask[int(np.argmin(np.abs(times - (u["start"] + u["end"]) / 2)))] = True
+        u["brightness"] = float(stats["brightness"][mask].mean())
+        u["detail"] = float(stats["detail"][mask].mean())
+        u["saturation"] = float(stats["saturation"][mask].mean())
+        u["motion"] = float(stats["motion"][mask].mean())
+        u["hist"] = stats["hist"][mask].mean(axis=0)
+        u["samples"] = int(mask.sum())
+        u["tokens"] = set()
+
+
+def extract_frame(
+    path: Path,
+    t: float,
+    out_path: Path,
+    cfg: Config,
+    tracer: Tracer,
+) -> Path | None:
+    """按时间点抽单帧 JPG，供 OCR 与人工抽检。"""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        cfg.ffmpeg,
+        "-v",
+        "error",
+        "-ss",
+        f"{max(t, 0.0):.3f}",
+        "-i",
+        str(path),
+        "-frames:v",
+        "1",
+        "-vf",
+        f"scale={cfg.vision.frame_width}:-2",
+        "-q:v",
+        "3",
+        "-y",
+        str(out_path),
+    ]
+    with tracer.span("visual_frame", "ffmpeg_image", budget_s=cfg.budget.vision_s, t=round(t, 3)):
+        out = subprocess.run(cmd, capture_output=True, timeout=cfg.budget.vision_s)
+    if out.returncode != 0 or not out_path.is_file() or out_path.stat().st_size == 0:
+        return None
+    return out_path
+
+
+_OCR_LOCK = threading.Lock()
+_OCR_ENGINE: Any = None
+_OCR_FAILED = False
+
+
+def _get_ocr_engine() -> Any:
+    """懒加载 RapidOCR（CPU + onnxruntime），缺失时返回 None 而不是阻断作业。"""
+    global _OCR_ENGINE, _OCR_FAILED
+    if _OCR_ENGINE is not None or _OCR_FAILED:
+        return _OCR_ENGINE
+    try:
+        from rapidocr_onnxruntime import RapidOCR  # type: ignore
+
+        _OCR_ENGINE = RapidOCR()
+    except Exception:  # noqa: BLE001
+        _OCR_FAILED = True
+        _OCR_ENGINE = None
+    return _OCR_ENGINE
+
+
+def _ocr_tokens(text: str) -> set[str]:
+    tokens: set[str] = set(re.findall(r"[a-zA-Z0-9]{2,}", text.lower()))
+    for run in re.findall(r"[\u4e00-\u9fff]+", text):
+        if len(run) == 1:
+            tokens.add(run)
+        else:
+            tokens.update(run[i : i + 2] for i in range(len(run) - 1))
+    return tokens
+
+
+def ocr_image(img_path: Path, cfg: Config) -> dict[str, Any]:
+    """识别单帧文字，返回 {text, lines, ok}；引擎缺失时 ok=False。"""
+    engine = _get_ocr_engine()
+    if engine is None:
+        return {"ok": False, "text": "", "lines": [], "error": "rapidocr 未安装"}
+    with _OCR_LOCK:
+        result, _ = engine(str(img_path))
+    lines: list[dict[str, Any]] = []
+    for item in result or []:
+        try:
+            _box, text, score = item[0], item[1], float(item[2])
+        except (IndexError, TypeError, ValueError):
+            continue
+        if score < cfg.vision.ocr_min_conf or not str(text).strip():
+            continue
+        lines.append({"text": str(text).strip(), "score": round(score, 3)})
+    return {"ok": True, "text": " ".join(x["text"] for x in lines), "lines": lines}
+
+
+def ocr_units(
+    path: Path,
+    units: list[dict[str, Any]],
+    cfg: Config,
+    tracer: Tracer,
+    frames_dir: Path,
+) -> dict[str, Any]:
+    """对每个镜头单元抽一帧做 OCR，把文字与词元挂到单元上。"""
+    stats = {"enabled": cfg.vision.ocr_enabled, "frames": 0, "texts": 0, "skipped": 0}
+    if not cfg.vision.ocr_enabled:
+        stats["reason"] = "已关闭 OCR"
+        return stats
+    engine = _get_ocr_engine()
+    if engine is None:
+        stats["reason"] = "rapidocr 未安装"
+        tracer.log("visual_ocr_unavailable", note="缺少 rapidocr_onnxruntime，退化为纯画面统计")
+        return stats
+    deadline = time.perf_counter() + cfg.budget.vision_s
+    with tracer.span("visual_ocr", "rapidocr", budget_s=cfg.budget.vision_s, units=len(units)) as sp:
+        for u in units:
+            if stats["frames"] >= cfg.vision.ocr_max_units or time.perf_counter() > deadline:
+                stats["skipped"] += 1
+                u["ocr_skipped"] = True
+                continue
+            mid = (u["start"] + u["end"]) / 2
+            img = extract_frame(path, mid, frames_dir / f"{u['block_id']}.jpg", cfg, tracer)
+            if img is None:
+                stats["skipped"] += 1
+                continue
+            got = ocr_image(img, cfg)
+            u["frame"] = str(img)
+            u["frame_t"] = round(mid, 3)
+            u["text"] = got["text"]
+            u["ocr_lines"] = got["lines"]
+            u["tokens"] = _ocr_tokens(got["text"])
+            stats["frames"] += 1
+            if got["text"]:
+                stats["texts"] += 1
+        sp.attrs.update(stats)
+    return stats
+

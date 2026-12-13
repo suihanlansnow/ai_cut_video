@@ -87,6 +87,16 @@ DEFAULT_CONFIG: list[dict[str, Any]] = [
     {"key": "RENDER_FAST_CUTS", "group_name": "剪辑 / 渲染", "label": "快速拼接", "env": "RENDER_*", "type": "bool", "value": "false", "descr": "全部硬切 + concat 直拷（无转场）", "sort": 54},
     {"key": "RENDER_PARALLEL_AV", "group_name": "剪辑 / 渲染", "label": "音视频并行拼接", "env": "RENDER_*", "type": "bool", "value": "true", "descr": "视频/音频分轨并行后封装", "sort": 55},
     {"key": "RENDER_SCALE_MODE", "group_name": "剪辑 / 渲染", "label": "缩放模式", "env": "RENDER_*", "type": "text", "value": "pad", "descr": "pad 补黑边 / fill 裁剪铺满", "sort": 56},
+    {"key": "VIS_MIN", "group_name": "视觉分段 · VisionConfig", "label": "视觉最小段长 (s)", "env": "VISION_*", "type": "text", "value": "3", "descr": "无音轨素材生效", "sort": 60},
+    {"key": "VIS_MAX", "group_name": "视觉分段 · VisionConfig", "label": "视觉最大段长 (s)", "env": "VISION_*", "type": "text", "value": "15", "descr": "画面信息密度高，段长更短", "sort": 61},
+    {"key": "VIS_MIN_UNITS", "group_name": "视觉分段 · VisionConfig", "label": "最少镜头数", "env": "VISION_*", "type": "text", "value": "2", "descr": "", "sort": 62},
+    {"key": "VIS_SAMPLE_FPS", "group_name": "视觉分段 · VisionConfig", "label": "采样帧率", "env": "VISION_*", "type": "text", "value": "2", "descr": "画面变化分析用", "sort": 63},
+    {"key": "VIS_OCR", "group_name": "视觉分段 · VisionConfig", "label": "启用画面文字识别", "env": "VISION_*", "type": "bool", "value": "true", "descr": "无音轨时的主要语义来源", "sort": 64},
+    {"key": "VIS_OCR_MAX_UNITS", "group_name": "视觉分段 · VisionConfig", "label": "OCR 镜头上限", "env": "VISION_*", "type": "text", "value": "120", "descr": "超过则只保留画面统计", "sort": 65},
+    {"key": "VIS_VLM", "group_name": "视觉分段 · VisionConfig", "label": "启用视觉大模型", "env": "VISION_*", "type": "bool", "value": "true", "descr": "无音轨时用 qwen2.5vl 单帧描述画面", "sort": 66},
+    {"key": "VIS_VLM_MODEL", "group_name": "视觉分段 · VisionConfig", "label": "视觉模型名", "env": "VISION_*", "type": "text", "value": "qwen2.5vl:3b", "descr": "本地缺失时自动退回规则描述", "sort": 67},
+    {"key": "VIS_VLM_FRAMES", "group_name": "视觉分段 · VisionConfig", "label": "每段抽帧数", "env": "VISION_*", "type": "text", "value": "2", "descr": "逐帧调用，1 帧约 3.5s", "sort": 68},
+    {"key": "VIS_VLM_MAX_SEGMENTS", "group_name": "视觉分段 · VisionConfig", "label": "视觉模型段数上限", "env": "VISION_*", "type": "text", "value": "40", "descr": "超出部分走规则描述", "sort": 69},
 ]
 
 SCHEMA = [
@@ -209,13 +219,10 @@ class Store:
         self.seed_defaults()
 
     def seed_defaults(self) -> None:
-        """补齐 33 项默认配置；已有行（客户端种子数据）不覆盖。"""
+        """补齐默认配置行；已存在的 key 原样保留（客户端可能已改过值）。"""
         with self._lock, self._connect() as conn:
-            count = conn.execute("SELECT COUNT(*) FROM config_entries").fetchone()[0]
-            if count:
-                return
             conn.executemany(
-                "INSERT OR REPLACE INTO config_entries"
+                "INSERT OR IGNORE INTO config_entries"
                 "(key, group_name, label, env, type, value, descr, sort)"
                 " VALUES(:key, :group_name, :label, :env, :type, :value, :descr, :sort)",
                 DEFAULT_CONFIG,

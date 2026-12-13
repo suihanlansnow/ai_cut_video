@@ -91,6 +91,52 @@ class SegmentConfig:
 
 
 @dataclass
+class VisionConfig:
+    """无音轨素材的纯画面分段与分析。
+
+    分段与切点只依赖「镜头切点 + 缩略帧统计 + OCR 文字」，离线可解释；
+    可选接入本地视觉大模型（qwen2.5vl）为分段补充画面事实，但只作候选事实：
+    时间戳由系统按抽帧时间注入，事实需与本段 OCR/画面统计互证才计入覆盖率。
+    """
+
+    # 视觉分段约束：画面信息密度高于口播，段长比语音分支短得多
+    min_segment_s: float = field(default_factory=lambda: _env_float("VIS_MIN", 3.0))
+    max_segment_s: float = field(default_factory=lambda: _env_float("VIS_MAX", 15.0))
+    min_units: int = field(default_factory=lambda: _env_int("VIS_MIN_UNITS", 2))
+    # 单个镜头超过该秒数会被均分成多个虚拟单元，避免长镜头无法切分；
+    # 需小于 max_segment_s 的一半，否则两个单元就超长，DP 会退化成逐单元切分
+    max_unit_s: float = field(default_factory=lambda: _env_float("VIS_MAX_UNIT", 5.0))
+    lam_dispersion: float = field(default_factory=lambda: _env_float("VIS_LAMBDA", 0.55))
+    force_boundary_score: float = field(default_factory=lambda: _env_float("VIS_FORCE", 0.82))
+    # 边界打分权重（和为 1，不需要基础偏移：无语音时边界完全由画面差异决定）
+    w_cut: float = 0.30
+    w_vsim: float = 0.28
+    w_ocr: float = 0.12
+    w_color: float = 0.12
+    w_motion: float = 0.10
+    w_stability: float = 0.08
+    # 采样密度：2fps / 160px 足以判断画面变化，同时把内存压在几十 MB
+    sample_fps: float = field(default_factory=lambda: _env_float("VIS_SAMPLE_FPS", 2.0))
+    sample_width: int = field(default_factory=lambda: _env_int("VIS_SAMPLE_WIDTH", 160))
+    # 抽帧与原图宽度：OCR 需要较高分辨率，960 宽在清晰度与耗时之间较平衡
+    frame_width: int = field(default_factory=lambda: _env_int("VIS_FRAME_WIDTH", 960))
+    ocr_enabled: bool = field(default_factory=lambda: _env_bool("VIS_OCR", True))
+    # OCR 单元上限：超过上限的单元只保留统计信息，防止长片把 CPU 占满
+    ocr_max_units: int = field(default_factory=lambda: _env_int("VIS_OCR_MAX_UNITS", 120))
+    ocr_min_conf: float = field(default_factory=lambda: _env_float("VIS_OCR_CONF", 0.6))
+    # 视觉大模型：单帧调用（拼图会明显掉 OCR 且易触发重复输出），时间戳由系统注入
+    vlm_enabled: bool = field(default_factory=lambda: _env_bool("VIS_VLM", True))
+    vlm_model: str = field(default_factory=lambda: _env_str("VIS_VLM_MODEL", "qwen2.5vl:3b"))
+    # 每段最多抽几帧送给模型，1 帧约 3.5s（RTX 3070 实测），2 帧足够判断画面在做什么
+    vlm_frames: int = field(default_factory=lambda: _env_int("VIS_VLM_FRAMES", 2))
+    # 512 会被 3B 模型的重复输出撑爆，700 留有收尾余量；repeat_penalty 抑制「席/人文」式死循环
+    vlm_num_predict: int = field(default_factory=lambda: _env_int("VIS_VLM_PREDICT", 700))
+    vlm_repeat_penalty: float = field(default_factory=lambda: _env_float("VIS_VLM_RP", 1.15))
+    # 逐帧调用很贵，超出上限的段直接用规则描述兜底，避免长片把预算耗在画面上
+    vlm_max_segments: int = field(default_factory=lambda: _env_int("VIS_VLM_MAX_SEGMENTS", 40))
+
+
+@dataclass
 class EditConfig:
     target_duration_s: float = field(default_factory=lambda: _env_float("EDIT_TARGET", 45.0))
     hook_max_s: float = 3.0
@@ -140,6 +186,7 @@ class BudgetConfig:
     recall_s: float = field(default_factory=lambda: _env_float("BUDGET_RECALL", 120))
     timeline_s: float = field(default_factory=lambda: _env_float("BUDGET_TIMELINE", 300))
     render_s: float = field(default_factory=lambda: _env_float("BUDGET_RENDER", 2400))
+    vision_s: float = field(default_factory=lambda: _env_float("BUDGET_VISION", 600))
 
 
 @dataclass
@@ -153,6 +200,7 @@ class Config:
     llm: LLMConfig = field(default_factory=LLMConfig)
     asr: ASRConfig = field(default_factory=ASRConfig)
     segment: SegmentConfig = field(default_factory=SegmentConfig)
+    vision: VisionConfig = field(default_factory=VisionConfig)
     edit: EditConfig = field(default_factory=EditConfig)
     render: RenderConfig = field(default_factory=RenderConfig)
     budget: BudgetConfig = field(default_factory=BudgetConfig)

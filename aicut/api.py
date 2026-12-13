@@ -66,10 +66,19 @@ LATENCY_GROUPS = {
     "download": ["download"],
     "probe": ["probe"],
     "audio": ["audio"],
-    "scene": ["scene"],
+    "scene": ["scene", "visual_sample", "visual_frame"],
     "asr": ["asr"],
     "segment": ["segment"],
-    "describe": ["describe", "describe_batch", "describe_retry", "describe_repair"],
+    "describe": [
+        "describe",
+        "describe_batch",
+        "describe_retry",
+        "describe_repair",
+        "describe_visual",
+        "describe_visual_vlm",
+        "describe_visual_batch",
+        "visual_ocr",
+    ],
     "outline": ["outline", "recall"],
     "timeline": ["timeline", "timeline_validate"],
     "render": ["render_clip", "render_assemble"],
@@ -83,6 +92,8 @@ ARTIFACT_DESC = {
     "asr.json": "语种、词块（词级时间戳）",
     "segments.json": "分段 + 边界分数",
     "descriptions.json": "分段理解（含 coverage）",
+    "visual.json": "视觉分支：镜头单元数、采样帧、OCR 统计",
+    "frames/": "视觉分支抽帧（OCR 与抽检）",
     "manifest.json": "运行清单",
     "latency.json": "分阶段耗时 / 预算 / 吞吐 / 降级",
     "trace.jsonl": "全链路 span",
@@ -130,6 +141,16 @@ ENV_MAP = {
     "RENDER_SCALE_MODE": "AICUT_RENDER_SCALE_MODE",
     "RENDER_LOUDNESS_LUFS": "AICUT_RENDER_LUFS",
     "RENDER_HANDLE_MS": "AICUT_RENDER_HANDLE_MS",
+    "VIS_MIN": "AICUT_VIS_MIN",
+    "VIS_MAX": "AICUT_VIS_MAX",
+    "VIS_MIN_UNITS": "AICUT_VIS_MIN_UNITS",
+    "VIS_SAMPLE_FPS": "AICUT_VIS_SAMPLE_FPS",
+    "VIS_OCR": "AICUT_VIS_OCR",
+    "VIS_OCR_MAX_UNITS": "AICUT_VIS_OCR_MAX_UNITS",
+    "VIS_VLM": "AICUT_VIS_VLM",
+    "VIS_VLM_MODEL": "AICUT_VIS_VLM_MODEL",
+    "VIS_VLM_FRAMES": "AICUT_VIS_VLM_FRAMES",
+    "VIS_VLM_MAX_SEGMENTS": "AICUT_VIS_VLM_MAX_SEGMENTS",
 }
 
 
@@ -513,6 +534,10 @@ def _client_meta(run_dir: Path, latency: Dict[str, Any], descriptions: List[Dict
         meta["覆盖率"] = f"{cov:.2f}"
     if metrics.get("segments") is not None:
         meta["分段"] = str(metrics["segments"])
+    if metrics.get("visual_units") is not None:
+        meta["镜头单元"] = str(metrics["visual_units"])
+    if metrics.get("visual_ocr_frames"):
+        meta["OCR 帧"] = str(metrics["visual_ocr_frames"])
     words = sum(len(b.get("words") or []) for b in asr.get("blocks") or [])
     if words:
         meta["词数"] = str(words)

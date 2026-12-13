@@ -17,7 +17,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from .config import SegmentConfig
+from .config import SegmentConfig, VisionConfig
 
 DISCOURSE_START = (
     "所以", "但是", "但", "然后", "因为", "而且", "另外", "还有", "不过", "其实",
@@ -198,10 +198,29 @@ def dp_segment(
     cfg: SegmentConfig,
 ) -> list[tuple[int, int]]:
     """返回 [(start_idx, end_idx)]，闭区间；最大化边界分 - 段内发散惩罚。"""
+    return _dp_spans(
+        blocks,
+        scores,
+        min_units=cfg.min_sentences,
+        min_s=cfg.min_segment_s,
+        max_s=cfg.max_segment_s,
+        lam=cfg.lam_dispersion,
+    )
+
+
+def _dp_spans(
+    blocks: list[dict[str, Any]],
+    scores: list[float],
+    min_units: int,
+    min_s: float,
+    max_s: float,
+    lam: float,
+) -> list[tuple[int, int]]:
+    """通用约束 DP：语音分支与视觉分支只在参数上不同。"""
     n = len(blocks)
     if n == 0:
         return []
-    if n < cfg.min_sentences or blocks[-1]["end"] - blocks[0]["start"] <= cfg.min_segment_s:
+    if n < min_units or blocks[-1]["end"] - blocks[0]["start"] <= min_s:
         return [(0, n - 1)]
 
     adj = scores  # 长度 n-1
@@ -218,15 +237,15 @@ def dp_segment(
     best = [NEG] * n
     prev = [-1] * n
     for i in range(n):
-        for j in range(0, i - cfg.min_sentences + 2):
+        for j in range(0, i - min_units + 2):
             dur = blocks[i]["end"] - blocks[j]["start"]
-            if dur > cfg.max_segment_s and j < i:
+            if dur > max_s and j < i:
                 continue
             # 首段可以很早开始；非首段必须够长（末段允许短一些）
-            if j > 0 and dur < cfg.min_segment_s and i != n - 1:
+            if j > 0 and dur < min_s and i != n - 1:
                 continue
             boundary = 1.0 if i == n - 1 else adj[i]
-            gain = boundary - cfg.lam_dispersion * dispersion(j, i)
+            gain = boundary - lam * dispersion(j, i)
             base = best[j - 1] if j > 0 else 0.0
             if base <= NEG / 2:
                 continue
@@ -235,7 +254,7 @@ def dp_segment(
                 prev[i] = j
     if best[n - 1] <= NEG / 2:
         # 约束过严时退化为等长切分，保证一定有输出
-        return _fallback_split(blocks, cfg)
+        return _fallback_split(blocks, min_s, min_units)
 
     spans: list[tuple[int, int]] = []
     i = n - 1
@@ -248,16 +267,26 @@ def dp_segment(
     return list(reversed(spans))
 
 
-def _fallback_split(blocks: list[dict[str, Any]], cfg: SegmentConfig) -> list[tuple[int, int]]:
+def _fallback_split(blocks: list[dict[str, Any]], min_s: float, min_units: int = 1) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
     start = 0
     for i in range(len(blocks)):
-        if blocks[i]["end"] - blocks[start]["start"] >= cfg.min_segment_s:
+        if blocks[i]["end"] - blocks[start]["start"] >= min_s:
             spans.append((start, i))
             start = i + 1
     if start < len(blocks):
         spans.append((start, len(blocks) - 1))
+    # 兜底也要守住最少单元数：不足的尾巴并回前一段，避免出现单镜头碎片段
+    if min_units > 1 and len(spans) > 1:
+        merged: list[tuple[int, int]] = [spans[0]]
+        for sp in spans[1:]:
+            if sp[1] - sp[0] + 1 < min_units:
+                merged[-1] = (merged[-1][0], sp[1])
+            else:
+                merged.append(sp)
+        spans = merged
     return spans or [(0, len(blocks) - 1)]
+
 
 
 # ---------------------------------------------------------------- 完整性修复
@@ -380,3 +409,143 @@ def _detect_step_groups(
             if (step or 0) < _STEP_GROUP_MAX and dur <= _STEP_SEG_MAX_S:
                 result[k] = (gid, (step or 1) + 1)
     return result
+
+
+# ---------------------------------------------------------------- 视觉分段
+def build_visual_units(
+    shots: list[float],
+    duration: float,
+    max_unit_s: float = 8.0,
+    min_shot_s: float = 0.6,
+) -> list[dict[str, Any]]:
+    """把镜头切点变成视觉单元：短镜头合并，超长镜头均分成虚拟单元。
+
+    视觉分支没有句子块可用，镜头就是最小单位。单个长镜头（固定机位、录屏）
+    不切分会导致整段无法被 DP 拆开，因此按 max_unit_s 均分，并把这类边界
+    的 cut_strength 压到 0.15，让打分知道它不是真实镜头切换。
+    """
+    if duration <= 0:
+        return []
+    cuts = sorted({round(float(x), 3) for x in shots if 0.2 < float(x) < duration - 0.2})
+    bounds = [0.0] + cuts + [float(duration)]
+    raw: list[tuple[float, float, float]] = []
+    for a, b in zip(bounds, bounds[1:]):
+        if b - a < min_shot_s and raw:
+            # 闪光帧/转场碎片并进前一个镜头，避免制造大量几帧的单元
+            raw[-1] = (raw[-1][0], b, 1.0)
+            continue
+        raw.append((a, b, 1.0))
+
+    units: list[dict[str, Any]] = []
+    for a, b, cut in raw:
+        span = b - a
+        parts = max(1, int(math.ceil(span / max_unit_s - 1e-6)))
+        step = span / parts
+        for k in range(parts):
+            u_start = round(a + k * step, 3)
+            u_end = round(b if k == parts - 1 else a + (k + 1) * step, 3)
+            units.append(
+                {
+                    "block_id": "",  # 统一编号
+                    "start": u_start,
+                    "end": u_end,
+                    "duration": round(u_end - u_start, 3),
+                    # 真实切点 1.0；长镜头均分出来的虚拟边界只有 0.15
+                    "cut_strength": 1.0 if (cut == 1.0 and k == 0) else 0.15,
+                    "text": "",
+                    "cut_points": [u_start, round((u_start + u_end) / 2, 3), u_end],
+                }
+            )
+    for idx, u in enumerate(units):
+        u["block_id"] = f"v{idx:04d}"
+    return units
+
+
+def _cos_hist(a: Any, b: Any) -> float:
+    va = np.asarray(a, dtype=np.float32)
+    vb = np.asarray(b, dtype=np.float32)
+    na = float(np.linalg.norm(va))
+    nb = float(np.linalg.norm(vb))
+    if na <= 0 or nb <= 0:
+        return 0.0
+    return float(np.dot(va, vb) / (na * nb))
+
+
+def visual_boundary_scores(units: list[dict[str, Any]], cfg: VisionConfig) -> list[float]:
+    """视觉边界打分：镜头切换强度 + 画面相似度 + 文字变化 + 亮度/运动突变。"""
+    n = len(units)
+    if n < 2:
+        return []
+    scores: list[float] = []
+    for i in range(n - 1):
+        cur, nxt = units[i], units[i + 1]
+        cut_sig = float(nxt.get("cut_strength", 1.0))
+        vsim_sig = max(0.0, min(1.0, 1.0 - _cos_hist(cur.get("hist"), nxt.get("hist"))))
+        ta, tb = cur.get("tokens") or set(), nxt.get("tokens") or set()
+        union = ta | tb
+        ocr_sig = 0.0 if not union else 1.0 - len(ta & tb) / len(union)
+        color_sig = min(abs(float(nxt.get("brightness", 0.0)) - float(cur.get("brightness", 0.0))) / 0.25, 1.0)
+        motion_sig = min(abs(float(nxt.get("motion", 0.0)) - float(cur.get("motion", 0.0))) / 0.08, 1.0)
+        rest = max(float(cur.get("motion", 0.0)), float(nxt.get("motion", 0.0)))
+        stability_sig = max(0.0, min(1.0, 1.0 - rest / 0.06))
+
+        score = (
+            cfg.w_cut * cut_sig
+            + cfg.w_vsim * vsim_sig
+            + cfg.w_ocr * ocr_sig
+            + cfg.w_color * color_sig
+            + cfg.w_motion * motion_sig
+            + cfg.w_stability * stability_sig
+        )
+        score = max(0.0, min(1.0, score))
+        # 硬切 + 画面差异大 + 文字变化明显，三证齐全时视为不可跨越的段落边界
+        if cut_sig >= 1.0 and vsim_sig >= 0.55 and ocr_sig >= 0.6:
+            score = max(score, cfg.force_boundary_score)
+        scores.append(round(float(score), 4))
+    return scores
+
+
+def segment_visual(
+    units: list[dict[str, Any]],
+    scores: list[float],
+    cfg: VisionConfig,
+) -> tuple[list[Segment], list[float]]:
+    """视觉分支的全局分段：复用同一套约束 DP，只换单位与信号。"""
+    if not units:
+        return [], []
+    spans = _dp_spans(
+        units,
+        scores,
+        min_units=max(cfg.min_units, 1),
+        min_s=cfg.min_segment_s,
+        max_s=cfg.max_segment_s,
+        lam=cfg.lam_dispersion,
+    )
+    n = len(units)
+    segments: list[Segment] = []
+    for idx, (j, i) in enumerate(spans):
+        seg_units = units[max(j, 0) : i + 1]
+        if not seg_units:
+            continue
+        text = " ".join(
+            dict.fromkeys(u["text"].strip() for u in seg_units if u.get("text", "").strip())
+        )
+        boundary = 1.0 if i == n - 1 else scores[i] if i < len(scores) else 0.5
+        flags = ["visual_only"]
+        if i < n - 1 and units[i + 1].get("cut_strength", 1.0) < 1.0:
+            flags.append("virtual_boundary")
+        if seg_units[-1]["end"] - seg_units[0]["start"] > cfg.max_segment_s:
+            flags.append("oversized_single_block")
+        segments.append(
+            Segment(
+                segment_id=f"seg{idx:04d}",
+                start=float(seg_units[0]["start"]),
+                end=float(seg_units[-1]["end"]),
+                block_ids=[u["block_id"] for u in seg_units],
+                text=text,
+                boundary_confidence=float(boundary),
+                integrity_flags=flags,
+            )
+        )
+    return segments, scores
+
