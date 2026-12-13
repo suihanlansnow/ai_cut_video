@@ -34,12 +34,87 @@ def resolve_local_path(url: str) -> Path | None:
     return p if p.is_file() else None
 
 
+MEDIA_SUFFIXES = {".vob", ".mpg", ".mpeg", ".ts", ".m2ts", ".mp4", ".mkv", ".mov", ".avi", ".webm"}
+
+
+def resolve_parts(source: str) -> list[Path]:
+    """把目录、通配符或 DVD 分片解析成按序拼接的文件列表；非分片输入返回空列表。
+
+    DVD 的几份 VOB 是同一码流的连续片段，只取其中一份会丢掉另外部分，
+    所以传入单个 .VOB 时自动补齐同目录的其它分片。
+    """
+    raw = source[7:] if source.lower().startswith("file://") else source
+    raw = raw.strip()
+    if not raw:
+        return []
+    if not source.lower().startswith("file://") and re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", raw):
+        return []
+    if re.search(r"[*?]", raw):
+        pattern = Path(raw)
+        base = pattern.parent if str(pattern.parent) not in ("", ".") else Path(".")
+        try:
+            found = sorted(base.glob(pattern.name))
+        except (OSError, ValueError):
+            return []
+    else:
+        path = Path(raw)
+        if path.is_dir():
+            found = sorted(path.iterdir())
+        elif path.is_file() and path.suffix.lower() == ".vob":
+            found = sorted(path.parent.glob("*.vob"))
+        else:
+            return []
+    files = [f for f in found if f.is_file() and f.suffix.lower() in MEDIA_SUFFIXES]
+    return files if len(files) > 1 else []
+
+
+def _concat_parts(parts: list[Path], dest: Path, cfg: Config, tracer: Tracer) -> dict[str, Any]:
+    """把 DVD 分片按序无损拼接成一个 TS，得到连续时间轴后再进流水线。"""
+    target = dest.with_suffix(".ts")
+    list_file = target.with_suffix(".concat.txt")
+    list_file.write_text(
+        "".join(f"file '{p.resolve().as_posix()}'\n" for p in parts), encoding="utf-8"
+    )
+    started = time.perf_counter()
+    with tracer.span("download", "vob_concat", budget_s=cfg.budget.download_s, parts=len(parts)) as sp:
+        proc = subprocess.run(
+            [
+                cfg.ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "concat", "-safe", "0", "-i", str(list_file),
+                "-c", "copy", "-fflags", "+genpts", str(target),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if proc.returncode != 0 or not target.exists():
+            raise RuntimeError(f"DVD 分片拼接失败：{proc.stderr.strip()[:400]}")
+        list_file.unlink(missing_ok=True)
+        sha = hashlib.sha256()
+        with target.open("rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                sha.update(chunk)
+        size = target.stat().st_size
+        sp.attrs.update({"names": [p.name for p in parts], "bytes": size, "source": "dvd_concat"})
+    return {
+        "path": str(target),
+        "bytes": size,
+        "sha256": sha.hexdigest(),
+        "content_type": "local/vob-concat",
+        "download_s": round(time.perf_counter() - started, 2),
+    }
+
+
 def download_video(url: str, dest: Path, cfg: Config, tracer: Tracer) -> dict[str, Any]:
     """流式下载远程视频，边下边算哈希，带体积上限与超时；本地文件直接接入。
 
     本机存在系统代理，访问回环地址必须绕过代理，否则会得到 502。
     """
     dest.parent.mkdir(parents=True, exist_ok=True)
+    parts = resolve_parts(url)
+    if parts:
+        return _concat_parts(parts, dest, cfg, tracer)
     local = resolve_local_path(url)
     if local is not None:
         started = time.perf_counter()

@@ -19,7 +19,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import understand
+from . import media, understand
 from .config import load_config
 from .llm import LLMClient
 from .pipeline import run_pipeline
@@ -167,6 +167,15 @@ def _ratio_checked(ratio: str) -> str:
     if ratio not in {"16:9", "9:16"}:
         raise HTTPException(status_code=400, detail="ratio 仅支持 16:9 / 9:16")
     return ratio
+
+
+def _source_usable(source: str) -> bool:
+    """提前判断素材地址能否接入，避免一路走到下载阶段才报 httpx 协议错误。"""
+    if source.startswith(("http://", "https://")):
+        return True
+    if media.resolve_local_path(source) is not None:
+        return True
+    return bool(media.resolve_parts(source))
 
 
 def _job_view(job_id: str, with_children: bool = True) -> Optional[Dict[str, Any]]:
@@ -381,6 +390,14 @@ def create_job(req: JobRequest) -> Dict[str, Any]:
     source = (req.url or req.source or "").strip()
     if not source:
         raise HTTPException(status_code=400, detail="url 不能为空")
+    if not _source_usable(source):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"素材地址不可用：{source}。请填写 http(s) 直链、存在的本地文件，"
+                "或包含 VOB 分片的目录/通配符（如 data/ 或 data/*.VOB）"
+            ),
+        )
     ratio = _ratio_checked(req.ratio)
     job_id = new_run_id()
     source_type = req.source_type or (
@@ -497,7 +514,7 @@ def _persist_success(job_id: str, result: Dict[str, Any], cfg: Any, no_edit: boo
             "end_to_end": round(float(latency.get("wall_ms") or 0) / 1000, 2),
             "degradations": len(latency.get("degradations") or []),
             "meta": meta,
-            "output": _output_info(run_dir, result, cfg),
+            "output": _output_info(run_dir, result, cfg, current.get("ratio") or "9:16"),
             "timeline_total": total,
             "descriptions": descriptions,
             "timeline": timeline,
@@ -558,15 +575,23 @@ def _client_meta(run_dir: Path, latency: Dict[str, Any], descriptions: List[Dict
     return meta
 
 
-def _output_info(run_dir: Path, result: Dict[str, Any], cfg: Any) -> Optional[Dict[str, str]]:
+def _output_info(
+    run_dir: Path, result: Dict[str, Any], cfg: Any, ratio: str = "9:16"
+) -> Optional[Dict[str, str]]:
     path = run_dir / "output.mp4"
     if not path.exists():
         return None
     duration = float(result.get("actual_duration") or 0)
     size_mb = path.stat().st_size / (1024 * 1024)
+    # 成片分辨率随画幅旋转，配置里存的是竖屏基准，横屏要交换宽高
+    width, height = cfg.render.width, cfg.render.height
+    if ratio == "16:9" and width < height:
+        width, height = height, width
+    elif ratio == "9:16" and width > height:
+        width, height = height, width
     return {
         "duration": _time_label(duration) if duration else "—",
-        "res": f"{cfg.render.width}×{cfg.render.height}",
+        "res": f"{width}×{height}",
         "size": f"{size_mb:.0f}MB",
         "lufs": f"{cfg.render.loudness_lufs:.1f}",
     }

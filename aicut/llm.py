@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import time
-from typing import Any
+from typing import Any, Iterable
 
 import httpx
 
@@ -91,11 +91,16 @@ class LLMClient:
         except Exception:  # noqa: BLE001 - 释放失败不影响主流程
             pass
 
-    def unload(self) -> None:
-        """让本地服务立即释放权重显存（keep_alive=0），保证 ASR 能独占显卡。"""
+    def unload(self, extra: Iterable[str] | None = None) -> None:
+        """让本地服务立即释放权重显存（keep_alive=0），保证 ASR 能独占显卡。
+
+        除了描述/主线两个文本模型，还要带上视觉模型：上次任务若是视觉分支，
+        残留的 qwen2.5vl 会一直占着 2.8GB，和 ASR 抢卡。
+        """
         if not self.cfg.enabled:
             return
-        for model in {self.cfg.model, self.cfg.model_outline}:
+        models = {self.cfg.model, self.cfg.model_outline, *(extra or ())}
+        for model in models:
             if not model:
                 continue
             try:

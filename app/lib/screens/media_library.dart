@@ -137,7 +137,7 @@ class _UploadDialogState extends State<_UploadDialog> {
   int _tab = 0;
   final _name = TextEditingController();
   final _url = TextEditingController();
-  final _path = TextEditingController(text: 'data/VIDEO_TS/');
+  final _path = TextEditingController(text: 'data/');
   String? _error;
 
   @override
@@ -150,14 +150,14 @@ class _UploadDialogState extends State<_UploadDialog> {
 
   void _submit() {
     final name = _name.text.trim();
-    final value = _tab == 0 ? _path.text.trim() : _url.text.trim();
+    final value = _tab == 1 ? _url.text.trim() : _path.text.trim();
     if (name.isEmpty || value.isEmpty) {
-      setState(() => _error = _tab == 0 ? '请填写素材名与本地路径' : '请填写素材名与直链地址');
+      setState(() => _error = _tab == 1 ? '请填写素材名与直链地址' : '请填写素材名与本地路径');
       return;
     }
     widget.state.addSource(
       name: name,
-      path: _tab == 2 ? 'data/VIDEO_TS/*.VOB（3 分片）' : value,
+      path: value,
       type: _tab == 0 ? 'local' : (_tab == 1 ? 'url' : 'dvd'),
     );
     Navigator.of(context).pop();
@@ -234,7 +234,7 @@ class _UploadDialogState extends State<_UploadDialog> {
               const SizedBox(height: 6),
               TextField(
                 controller: _path,
-                decoration: const InputDecoration(hintText: 'data/VIDEO_TS/'),
+                decoration: const InputDecoration(hintText: r'data/ 或 data\*.VOB'),
               ),
               const SizedBox(height: 6),
               const Text('按 PTS 连续区间映射三份 VOB，逐镜检查画面后生成章节',

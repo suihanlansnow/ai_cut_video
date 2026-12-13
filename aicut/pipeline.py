@@ -46,6 +46,11 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+# 语音密度下限：低于阈值时素材相当于无音频（音乐、掌声为主的录像），改走视觉分支
+SPEECH_MIN_RATIO = 0.01
+SPEECH_MIN_CPM = 3.0
+
+
 def _attach_visual_context(segments: list[dict[str, Any]], units: list[dict[str, Any]]) -> None:
     """把镜头单元的统计信息挂到分段上，供视觉描述使用。"""
     by_id = {u["block_id"]: u for u in units}
@@ -69,6 +74,25 @@ def _attach_visual_context(segments: list[dict[str, Any]], units: list[dict[str,
             "frame_files": [p for _, p in frames],
         }
 
+
+
+def _speech_density(asr: dict[str, Any], duration: float) -> tuple[float, float, bool]:
+    """返回（有效语音占比、每分钟字数、是否有词级时间）。
+
+    音乐、掌声为主的素材也会被 ASR 吐出零星句子，单看「有没有词」不足以判断，
+    要按语音实际占比决定是否值得走语音分段。
+    """
+    if duration <= 0:
+        return 0.0, 0.0, False
+    blocks = asr.get("blocks") or []
+    voiced = sum(
+        max(float(w.get("end", 0)) - float(w.get("start", 0)), 0.0)
+        for b in blocks
+        for w in b.get("words") or []
+    )
+    chars = sum(len(str(b.get("text", ""))) for b in blocks)
+    has_words = any(b.get("words") for b in blocks)
+    return voiced / duration, chars / (duration / 60.0), has_words
 
 
 def _versions() -> dict[str, Any]:
@@ -140,13 +164,16 @@ def run_pipeline(
     try:
         # 0. 大模型探活（不加载权重，并把上一次任务残留的模型显存释放掉，避免和 ASR 抢卡）
         llm.available()
-        llm.unload()
+        # 视觉模型也要清：上次跑视觉分支时它会常驻 2.8GB，会和 ASR 抢卡
+        llm.unload(extra=[cfg.vision.vlm_model])
         notify("llm_ready", {"available": llm.available()})
 
         # 1. 下载
         notify("download")
         source_path = work_dir / "source.mp4"
         download_meta = media.download_video(url, source_path, cfg, tracer)
+        # DVD 分片会被拼成 .ts，实际路径以返回值为准
+        source_path = Path(download_meta.get("path") or source_path)
         tracer.metric("source_bytes", download_meta["bytes"])
         tracer.metric("source_sha256", download_meta["sha256"])
         notify("downloaded", {"bytes": download_meta["bytes"]})
@@ -204,6 +231,23 @@ def run_pipeline(
             if not asr.get("blocks"):
                 tracer.log("asr_empty", note="有音轨但未识别到语音，降级为视觉分支")
                 has_audio = False
+            else:
+                speech_ratio, chars_per_min, has_words = _speech_density(asr, info["duration"])
+                tracer.metric("speech_ratio", round(speech_ratio, 4))
+                tracer.metric("speech_chars_per_min", round(chars_per_min, 2))
+                # 语音占比过低说明素材以音乐/环境声为主，按画面内容分段更可靠
+                sparse = (
+                    speech_ratio < SPEECH_MIN_RATIO if has_words else chars_per_min < SPEECH_MIN_CPM
+                )
+                if sparse:
+                    tracer.log(
+                        "asr_sparse",
+                        note=(
+                            f"有效语音占比 {speech_ratio:.2%}、{chars_per_min:.1f} 字/分钟，"
+                            "素材以音乐/环境声为主，降级为视觉分支"
+                        ),
+                    )
+                    has_audio = False
         _write_json(run_dir / "asr.json", asr)
 
         # 5. 分段：语音分支用句子块，视觉分支用镜头单元
