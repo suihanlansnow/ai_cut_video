@@ -327,6 +327,85 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// 上传本机文件：分块复制到 `work/uploads/`（可回报进度），再登记并解析基础信息。
+  /// 返回入库后的素材；失败时提示原因并返回 null。
+  Future<SourceItem?> uploadSource(
+    String path, {
+    String name = '',
+    void Function(double progress)? onProgress,
+  }) async {
+    final picked = File(path);
+    if (!picked.existsSync()) {
+      showToast('上传失败：文件不存在');
+      return null;
+    }
+    final work = AppDb.projectWorkDir();
+    if (work == null) {
+      showToast('上传失败：找不到工程目录');
+      return null;
+    }
+    final sourceId = 'src_${DateTime.now().millisecondsSinceEpoch}';
+    final dest = File(p.join(work, 'uploads', '${sourceId}_${p.basename(path)}'));
+    try {
+      dest.parent.createSync(recursive: true);
+      // 分块读写而不是 File.copy：大文件也能持续回报进度
+      final total = await picked.length();
+      final sink = dest.openWrite();
+      var done = 0;
+      try {
+        await for (final chunk in picked.openRead()) {
+          sink.add(chunk);
+          done += chunk.length;
+          if (total > 0) onProgress?.call((done / total).clamp(0.0, 1.0));
+        }
+        await sink.flush();
+      } finally {
+        await sink.close();
+      }
+    } catch (e) {
+      if (dest.existsSync()) dest.deleteSync();
+      showToast('上传失败：$e');
+      return null;
+    }
+    onProgress?.call(1);
+    // 入库：客户端已把文件放好，服务端只登记并读基础信息
+    Map<String, dynamic>? row;
+    try {
+      row = await api.createSource(
+        id: sourceId,
+        name: name.isEmpty ? p.basenameWithoutExtension(path) : name,
+        path: 'work/uploads/${p.basename(dest.path)}',
+      );
+    } on ApiReject catch (e) {
+      dest.deleteSync();
+      showToast('上传失败：${e.message}');
+      return null;
+    } catch (e) {
+      dest.deleteSync();
+      showToast('上传失败：$e');
+      return null;
+    }
+    if (row == null) {
+      dest.deleteSync();
+      showToast('上传失败：后端未连接');
+      return null;
+    }
+    // 基础信息（时长/分辨率/帧率/音轨/体积）由后端 ffprobe 回填
+    final probed = await api.probeSource(sourceId) ?? row;
+    final src = SourceItem.fromMap(probed);
+    sources.removeWhere((s) => s.id == src.id);
+    sources.insert(0, src);
+    _segments.remove(src.id);
+    await AppDb.saveSource(src);
+    notifyListeners();
+    showToast(
+      src.durLabel == '—'
+          ? '已上传 · ${src.name}'
+          : '已上传 · ${src.name} · ${src.durLabel} · ${src.res}',
+    );
+    return src;
+  }
+
   Future<void> addSource({
     required String name,
     required String path,

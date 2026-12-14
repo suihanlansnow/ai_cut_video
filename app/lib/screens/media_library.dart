@@ -1,5 +1,8 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 
+import '../data/file_dialog.dart';
 import '../data/models.dart';
 import '../state/app_state.dart';
 import '../theme/tokens.dart';
@@ -146,6 +149,13 @@ class _UploadDialogState extends State<_UploadDialog> {
   final _name = TextEditingController();
   final _url = TextEditingController();
   final _path = TextEditingController(text: 'data/');
+  String? _pickedFile;
+  int _pickedBytes = 0;
+  bool _busy = false;
+
+  /// 复制进度（0~1）；到 1 表示文件已落盘，进入基础信息解析。
+  double _progress = 0;
+  bool _locked = false;
   String? _error;
 
   @override
@@ -156,8 +166,57 @@ class _UploadDialogState extends State<_UploadDialog> {
     super.dispose();
   }
 
-  void _submit() {
+  /// 选文件后把文件名填进素材名，用户不用再手打一遍。
+  Future<void> _chooseFile() async {
+    final picked = await pickVideoFile();
+    if (picked == null || !mounted) return;
+    final file = File(picked);
+    setState(() {
+      _pickedFile = picked;
+      _pickedBytes = file.existsSync() ? file.lengthSync() : 0;
+      if (_name.text.trim().isEmpty) {
+        final base = picked.split(RegExp(r'[\\/]')).last;
+        _name.text = base.replaceAll(RegExp(r'\.[^.]+$'), '');
+      }
+      _error = null;
+    });
+  }
+
+  Future<void> _submit() async {
+    if (_busy) return;
     final name = _name.text.trim();
+    if (_tab == 0) {
+      if (_pickedFile == null) {
+        setState(() => _error = '请先选择要上传的视频文件');
+        return;
+      }
+      if (name.isEmpty) {
+        setState(() => _error = '请填写素材名');
+        return;
+      }
+      setState(() {
+        _busy = true;
+        _locked = false;
+        _progress = 0;
+        _error = null;
+      });
+      // 复制阶段有真实进度；复制完成后转为解析基础信息
+      final src = await widget.state.uploadSource(
+        _pickedFile!,
+        name: name,
+        onProgress: (v) {
+          if (!mounted) return;
+          setState(() {
+            _progress = v;
+            if (v >= 1) _locked = true;
+          });
+        },
+      );
+      if (!mounted) return;
+      setState(() => _busy = false);
+      if (src != null) Navigator.of(context).pop();
+      return;
+    }
     final value = _tab == 1 ? _url.text.trim() : _path.text.trim();
     if (name.isEmpty || value.isEmpty) {
       setState(() => _error = _tab == 1 ? '请填写素材名与直链地址' : '请填写素材名与本地路径');
@@ -166,9 +225,23 @@ class _UploadDialogState extends State<_UploadDialog> {
     widget.state.addSource(
       name: name,
       path: value,
-      type: _tab == 0 ? 'local' : (_tab == 1 ? 'url' : 'dvd'),
+      type: _tab == 1 ? 'url' : 'dvd',
     );
     Navigator.of(context).pop();
+  }
+
+  String get _pickedLabel {
+    final picked = _pickedFile;
+    if (picked == null) return '未选择文件';
+    final base = picked.split(RegExp(r'[\\/]')).last;
+    return _pickedBytes > 0 ? '$base · ${_fmtSize(_pickedBytes)}' : base;
+  }
+
+  static String _fmtSize(int bytes) {
+    if (bytes >= 1024 * 1024 * 1024) return '${(bytes / 1073741824).toStringAsFixed(2)}GB';
+    if (bytes >= 1024 * 1024) return '${(bytes / 1048576).toStringAsFixed(0)}MB';
+    if (bytes >= 1024) return '${(bytes / 1024).toStringAsFixed(0)}KB';
+    return '${bytes}B';
   }
 
   @override
@@ -191,7 +264,7 @@ class _UploadDialogState extends State<_UploadDialog> {
               ),
             ]),
             const SizedBox(height: 4),
-            const Text('支持本地文件 / 直链 / DVD 分片；接入后进入素材库待跑流水线',
+            const Text('本机视频会复制到 work/uploads 并按基础信息入库；直链与 DVD 分片在分析时接入',
                 style: TextStyle(fontSize: 12, color: T.muted)),
             const SizedBox(height: 14),
             Row(children: [
@@ -199,7 +272,7 @@ class _UploadDialogState extends State<_UploadDialog> {
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
                   child: InkWell(
-                    onTap: () => setState(() => _tab = i),
+                    onTap: _busy ? null : () => setState(() => _tab = i),
                     borderRadius: BorderRadius.circular(999),
                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -224,11 +297,40 @@ class _UploadDialogState extends State<_UploadDialog> {
             TextField(controller: _name, decoration: const InputDecoration(hintText: '例如：wedding_dvd')),
             const SizedBox(height: 12),
             if (_tab == 0) ...[
-              const FieldLabel('本地路径'),
+              const FieldLabel('视频文件', hint: '从本机选择，上传后会复制到系统目录并自动解析时长 / 分辨率 / 帧率 / 音轨'),
               const SizedBox(height: 6),
-              TextField(
-                controller: _path,
-                decoration: const InputDecoration(hintText: r'D:\media\clip.mp4'),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: T.bg,
+                  border: Border.all(color: T.border),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Row(children: [
+                  Icon(
+                    _pickedFile == null ? Icons.insert_drive_file_outlined : Icons.movie_outlined,
+                    size: 15,
+                    color: _pickedFile == null ? T.faint : T.accent,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _pickedLabel,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: _pickedFile == null ? T.faint : T.fg,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  AppButton(
+                    label: _pickedFile == null ? '选择文件…' : '重新选择',
+                    kind: 'secondary',
+                    dense: true,
+                    onTap: _busy ? null : _chooseFile,
+                  ),
+                ]),
               ),
             ] else if (_tab == 1) ...[
               const FieldLabel('视频直链'),
@@ -248,6 +350,27 @@ class _UploadDialogState extends State<_UploadDialog> {
               const Text('按 PTS 连续区间映射三份 VOB，逐镜检查画面后生成章节',
                   style: TextStyle(fontSize: 11, color: T.faint)),
             ],
+            if (_busy) ...[
+              const SizedBox(height: 12),
+              Row(children: [
+                Text(_locked ? '已复制，正在解析基础信息…' : '正在复制到 work/uploads',
+                    style: const TextStyle(fontSize: 11.5, color: T.muted)),
+                const Spacer(),
+                if (!_locked)
+                  Text('${(_progress * 100).toStringAsFixed(0)}%',
+                      style: T.mono(size: 11.5, color: T.accent)),
+              ]),
+              const SizedBox(height: 6),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(999),
+                child: LinearProgressIndicator(
+                  value: _locked ? null : _progress,
+                  minHeight: 6,
+                  backgroundColor: T.fgSoft,
+                  valueColor: const AlwaysStoppedAnimation(T.accent),
+                ),
+              ),
+            ],
             if (_error != null) ...[
               const SizedBox(height: 10),
               Row(children: [
@@ -258,9 +381,19 @@ class _UploadDialogState extends State<_UploadDialog> {
             ],
             const SizedBox(height: 18),
             Row(children: [
-              AppButton(label: '加入素材库', icon: Icons.upload_outlined, onTap: _submit),
+              AppButton(
+                label: _busy
+                    ? (_locked ? '解析中…' : '复制中 ${(_progress * 100).toStringAsFixed(0)}%')
+                    : (_tab == 0 ? '上传并解析' : '加入素材库'),
+                icon: Icons.upload_outlined,
+                onTap: _busy ? null : _submit,
+              ),
               const SizedBox(width: 10),
-              AppButton(label: '取消', kind: 'secondary', onTap: () => Navigator.of(context).pop()),
+              AppButton(
+                label: '取消',
+                kind: 'secondary',
+                onTap: _busy ? null : () => Navigator.of(context).pop(),
+              ),
             ]),
           ]),
         ),

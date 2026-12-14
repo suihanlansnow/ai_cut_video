@@ -197,7 +197,11 @@ def download_video(url: str, dest: Path, cfg: Config, tracer: Tracer) -> dict[st
 
 
 # ---------------------------------------------------------------- 探测
-def probe(path: Path, cfg: Config, tracer: Tracer) -> dict[str, Any]:
+def probe_info(path: Path, cfg: Config) -> dict[str, Any]:
+    """只用 ffprobe 读取容器与流信息，不依赖 tracer。
+
+    素材入库时的「基础信息」就靠它：几毫秒出时长/分辨率/帧率/音轨，不占 GPU。
+    """
     cmd = [
         cfg.ffprobe,
         "-v",
@@ -208,29 +212,33 @@ def probe(path: Path, cfg: Config, tracer: Tracer) -> dict[str, Any]:
         "-show_streams",
         str(path),
     ]
+    out = subprocess.run(
+        cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=cfg.budget.probe_s
+    )
+    if out.returncode != 0:
+        raise RuntimeError(f"ffprobe 失败：{out.stderr[-500:]}")
+    data = json.loads(out.stdout)
+    fmt = data.get("format", {})
+    streams = data.get("streams", [])
+    video = next((s for s in streams if s.get("codec_type") == "video"), None)
+    audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    return {
+        "duration": float(fmt.get("duration") or 0.0),
+        "size": int(fmt.get("size") or 0),
+        "bit_rate": int(fmt.get("bit_rate") or 0),
+        "width": int(video.get("width") or 0) if video else 0,
+        "height": int(video.get("height") or 0) if video else 0,
+        "fps": _parse_fps(video.get("avg_frame_rate") if video else None),
+        "video_codec": video.get("codec_name") if video else None,
+        "has_audio": audio is not None,
+        "audio_codec": audio.get("codec_name") if audio else None,
+        "audio_sample_rate": int(audio.get("sample_rate") or 0) if audio else 0,
+    }
+
+
+def probe(path: Path, cfg: Config, tracer: Tracer) -> dict[str, Any]:
     with tracer.span("probe", "ffprobe", budget_s=cfg.budget.probe_s) as sp:
-        out = subprocess.run(
-            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=cfg.budget.probe_s
-        )
-        if out.returncode != 0:
-            raise RuntimeError(f"ffprobe 失败：{out.stderr[-500:]}")
-        data = json.loads(out.stdout)
-        fmt = data.get("format", {})
-        streams = data.get("streams", [])
-        video = next((s for s in streams if s.get("codec_type") == "video"), None)
-        audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
-        info = {
-            "duration": float(fmt.get("duration") or 0.0),
-            "size": int(fmt.get("size") or 0),
-            "bit_rate": int(fmt.get("bit_rate") or 0),
-            "width": int(video.get("width") or 0) if video else 0,
-            "height": int(video.get("height") or 0) if video else 0,
-            "fps": _parse_fps(video.get("avg_frame_rate") if video else None),
-            "video_codec": video.get("codec_name") if video else None,
-            "has_audio": audio is not None,
-            "audio_codec": audio.get("codec_name") if audio else None,
-            "audio_sample_rate": int(audio.get("sample_rate") or 0) if audio else 0,
-        }
+        info = probe_info(path, cfg)
         sp.attrs.update(
             {
                 "duration_s": round(info["duration"], 2),

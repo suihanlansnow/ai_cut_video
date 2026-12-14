@@ -245,6 +245,7 @@ class SourceRequest(BaseModel):
     name: str
     path: str
     type: str = "local"
+    id: Optional[str] = Field(None, description="上传时客户端已生成并用于落盘命名的素材 ID")
 
 
 class SegmentRequest(BaseModel):
@@ -334,7 +335,7 @@ def get_source(source_id: str) -> Dict[str, Any]:
 def create_source(req: SourceRequest) -> Dict[str, Any]:
     if req.type not in {"url", "local", "dvd"}:
         raise HTTPException(status_code=400, detail="type 仅支持 url / local / dvd")
-    source_id = f"src_{int(datetime.now().timestamp() * 1000)}"
+    source_id = (req.id or "").strip() or f"src_{int(datetime.now().timestamp() * 1000)}"
     return _store.source_upsert(
         {
             "id": source_id,
@@ -361,6 +362,64 @@ def create_source(req: SourceRequest) -> Dict[str, Any]:
     )
 
 
+def _uploads_dir() -> Path:
+    d = Path(_cfg.work_dir) / "uploads"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _size_label(size: int) -> str:
+    size = max(int(size or 0), 0)
+    if size >= 1024 ** 3:
+        return f"{size / 1024 ** 3:.2f}GB"
+    if size >= 1024 ** 2:
+        return f"{size / 1024 ** 2:.0f}MB"
+    if size >= 1024:
+        return f"{size / 1024:.0f}KB"
+    return f"{size}B"
+
+
+def _audio_label(info: Dict[str, Any]) -> str:
+    if not info.get("has_audio"):
+        return "无音轨"
+    rate = int(info.get("audio_sample_rate") or 0)
+    codec = info.get("audio_codec") or "—"
+    return f"{rate / 1000:.1f}kHz {codec}" if rate else str(codec)
+
+
+def _basic_info(source_id: str, path: Path) -> Dict[str, Any]:
+    """读基础信息并回写素材行：时长 / 分辨率 / 帧率 / 音轨 / 体积。
+
+    只跑 ffprobe，不碰 GPU，也不产生运行目录，所以上传后可以立刻执行。
+    """
+    info = media.probe_info(path, _cfg)
+    duration = float(info.get("duration") or 0)
+    width, height = int(info.get("width") or 0), int(info.get("height") or 0)
+    return _store.source_patch(
+        source_id,
+        {
+            "duration_s": duration,
+            "dur_label": _time_label(duration) if duration else "—",
+            "res": f"{width}×{height}" if width and height else "—",
+            "fps": info.get("fps") or "—",
+            "audio": _audio_label(info),
+            "size_label": _size_label(int(info.get("size") or path.stat().st_size)),
+            "note": "基础信息已解析，待分析分段",
+        },
+    ) or {}
+
+
+@app.post("/sources/{source_id}/probe")
+def probe_source(source_id: str) -> Dict[str, Any]:
+    src = _store.source_get(source_id)
+    if not src:
+        raise HTTPException(status_code=404, detail="素材不存在")
+    local = media.resolve_local_path(str(src.get("path") or ""))
+    if local is None:
+        raise HTTPException(status_code=400, detail="该素材不是本机文件，无法直接解析基础信息")
+    return _basic_info(source_id, local) or src
+
+
 @app.patch("/sources/{source_id}")
 def patch_source(source_id: str, fields: Dict[str, Any]) -> Dict[str, Any]:
     updated = _store.source_patch(source_id, fields)
@@ -371,8 +430,19 @@ def patch_source(source_id: str, fields: Dict[str, Any]) -> Dict[str, Any]:
 
 @app.delete("/sources/{source_id}", status_code=204)
 def delete_source(source_id: str) -> None:
+    src = _store.source_get(source_id)
+    if not src:
+        raise HTTPException(status_code=404, detail="素材不存在")
     if not _store.source_delete(source_id):
         raise HTTPException(status_code=404, detail="素材不存在")
+    # 上传时复制进来的文件随素材一起清掉；外部路径只解除引用，不动用户的原文件
+    local = media.resolve_local_path(str(src.get("path") or ""))
+    if local is not None:
+        try:
+            if _uploads_dir().resolve() in local.resolve().parents:
+                local.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 @app.get("/sources/{source_id}/segments")

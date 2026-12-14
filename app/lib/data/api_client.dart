@@ -82,6 +82,56 @@ class AicutApi {
     }
   }
 
+  /// 登记素材（上传时客户端已把文件复制进 `work/uploads/`，这里只入库）。
+  /// 返回落库后的素材行；服务端明确拒绝时抛 [ApiReject]。
+  Future<Map<String, dynamic>?> createSource({
+    required String name,
+    required String path,
+    String type = 'local',
+    String? id,
+  }) async {
+    try {
+      final r = await http
+          .post(
+            _u('/sources'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'name': name,
+              'path': path,
+              'type': type,
+              if (id != null) 'id': id,
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (r.statusCode == 200 || r.statusCode == 201) {
+        return (jsonDecode(r.body) as Map).cast<String, dynamic>();
+      }
+      String detail = '登记素材失败（HTTP ${r.statusCode}）';
+      try {
+        final body = jsonDecode(r.body);
+        if (body is Map && body['detail'] != null) detail = '${body['detail']}';
+      } catch (_) {}
+      throw ApiReject(r.statusCode, detail);
+    } on ApiReject {
+      rethrow;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 重新解析素材基础信息（时长 / 分辨率 / 帧率 / 音轨 / 体积）。
+  Future<Map<String, dynamic>?> probeSource(String id) async {
+    try {
+      final r = await http
+          .post(_u('/sources/$id/probe'))
+          .timeout(const Duration(seconds: 30));
+      if (r.statusCode != 200) return null;
+      return (jsonDecode(r.body) as Map).cast<String, dynamic>();
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// 更新单个分段（评分 / 标题 / 摘要等）；失败或无产物时返回 null。
   Future<Map<String, dynamic>?> patchSegment(
     String sourceId,
