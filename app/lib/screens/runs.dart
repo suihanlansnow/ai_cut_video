@@ -88,7 +88,8 @@ class _RunsScreenState extends State<RunsScreen> {
             cols: const [
               DsCol('运行 ID', flex: 4),
               DsCol('素材', flex: 4),
-              DsCol('类型', flex: 1),
+              DsCol('任务', flex: 1),
+              DsCol('来源', flex: 1),
               DsCol('状态', flex: 2),
               DsCol('目标', flex: 2),
               DsCol('端到端耗时', flex: 2, right: true),
@@ -101,6 +102,7 @@ class _RunsScreenState extends State<RunsScreen> {
                 [
                   IdCell(j.id, onTap: () => widget.state.nav('job', id: j.id)),
                   Cell(j.source, muted: true, maxWidth: 220),
+                  BadgeText(j.noEdit ? '分析' : '出片', tone: j.noEdit ? 'default' : 'accent'),
                   BadgeText(_typeLabel(j.sourceType)),
                   Pill.status(j.status),
                   Cell(j.target, mono: true),

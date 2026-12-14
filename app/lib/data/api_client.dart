@@ -40,6 +40,10 @@ class AicutApi {
     List<String> mustInclude = const [],
     bool noEdit = false,
     bool narration = false,
+    String template = 'auto',
+    String segmentMode = 'auto',
+    String? sourceId,
+    List<int>? segmentIndexes,
   }) async {
     try {
       final r = await http
@@ -47,13 +51,17 @@ class AicutApi {
             _u('/jobs'),
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode({
-              'url': url,
+              if (url.isNotEmpty) 'url': url,
+              if (sourceId != null) 'source_id': sourceId,
+              if (segmentIndexes != null) 'segment_indexes': segmentIndexes,
               'instruction': instruction,
               'target_duration': targetDuration,
               'ratio': ratio,
               'must_include': mustInclude,
               'no_edit': noEdit,
               'narration': narration,
+              'template': template,
+              'segment_mode': segmentMode,
             }),
           )
           .timeout(const Duration(seconds: 8));

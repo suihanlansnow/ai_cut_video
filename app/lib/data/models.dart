@@ -22,6 +22,7 @@ class SourceItem {
     required this.asrRtf,
     required this.note,
     required this.createdAt,
+    this.analysisRunId,
   });
 
   final String id;
@@ -44,6 +45,11 @@ class SourceItem {
   final double? asrRtf;
   final String note;
   final String createdAt;
+
+  /// 最近一次分析产物的运行 ID（出片时复用它，避免重跑前 7 个阶段）。
+  final String? analysisRunId;
+
+  bool get analyzed => (analysisRunId ?? '').isNotEmpty;
 
   String get typeLabel => switch (type) {
         'url' => '直链',
@@ -72,6 +78,7 @@ class SourceItem {
         'asr_rtf': asrRtf,
         'note': note,
         'created_at': createdAt,
+        'analysis_run_id': analysisRunId,
       };
 
   static SourceItem fromMap(Map<String, Object?> m) => SourceItem(
@@ -95,6 +102,7 @@ class SourceItem {
         asrRtf: (m['asr_rtf'] as num?)?.toDouble(),
         note: m['note'] as String? ?? '',
         createdAt: m['created_at'] as String? ?? '',
+        analysisRunId: m['analysis_run_id'] as String?,
       );
 }
 
@@ -473,6 +481,32 @@ const kStages = <StageDef>[
   StageDef('outline', '叙事主线', 'qwen2.5:7b 生成 beats + 硬校验 + autofix', 240),
   StageDef('timeline', '召回与时间轴', 'Top-K 召回 + 三重校验（容差 / 覆盖 / 连续段）+ 贪心兜底', 300),
   StageDef('render', '成片合成', '裁切 / 转场 / 响度 -14 LUFS，crf 20 输出 mp4', 2400),
+];
+
+/// 成片模板：固定几种形态，选中即给出默认剪辑方向，用户不必写自由描述。
+class JobTemplate {
+  const JobTemplate(this.key, this.label, this.hint);
+
+  final String key;
+  final String label;
+  final String hint;
+}
+
+const kTemplates = [
+  JobTemplate('auto', '自动', '不预设方向，由模型按素材内容自行组织'),
+  JobTemplate('talk', '口播讲解', '按讲解逻辑梳理观点，保留论据与结论'),
+  JobTemplate('review', '产品测评', '先结论后证据，每个卖点配对应画面'),
+  JobTemplate('vlog', 'Vlog 纪实', '按时间顺序串联事件，保留现场氛围'),
+  JobTemplate('music', '音乐卡点', '跟随音乐节拍切换，优先动作与情绪高点'),
+  JobTemplate('wedding', '婚礼纪事', '按备婚 / 迎亲 / 仪式 / 喜宴流程推进'),
+  JobTemplate('highlight', '纯剪高光', '只保留信息密度最高或情绪最强的片段'),
+];
+
+/// 分段策略：同一素材可用不同策略重跑，结果都会回写到素材库。
+const kSegmentModes = [
+  ('auto', '自动', '按语音密度判断，语音过少自动切画面分段'),
+  ('speech', '语音分段', '强制按句子语义边界切分'),
+  ('visual', '画面分段', '强制按镜头与画面变化切分'),
 ];
 
 String fmtNum(double? v, {int digits = 1}) {

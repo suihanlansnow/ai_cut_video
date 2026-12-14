@@ -49,10 +49,33 @@ class _SourceDetailScreenState extends State<SourceDetailScreen> {
               ]),
             ),
             AppButton(
-              label: '用该素材新建',
+              label: '用该素材出片',
               icon: Icons.add,
               dense: true,
-              onTap: () => widget.state.openInEditor(s.path),
+              onTap: () => widget.state.openInEditor(s),
+            ),
+            const SizedBox(width: 8),
+            PopupMenuButton<String>(
+              tooltip: '重新分析（会覆盖现有分段）',
+              padding: EdgeInsets.zero,
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'auto', child: Text('重新分析 · 自动分段', style: TextStyle(fontSize: 12))),
+                PopupMenuItem(value: 'speech', child: Text('重新分析 · 语音分段', style: TextStyle(fontSize: 12))),
+                PopupMenuItem(value: 'visual', child: Text('重新分析 · 画面分段', style: TextStyle(fontSize: 12))),
+              ],
+              onSelected: (mode) => widget.state.analyzeSource(s, segmentMode: mode),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(
+                  border: Border.all(color: T.border),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: const Row(mainAxisSize: MainAxisSize.min, children: [
+                  Text('重新分析', style: TextStyle(fontSize: 12)),
+                  SizedBox(width: 4),
+                  Icon(Icons.arrow_drop_down, size: 16, color: T.faint),
+                ]),
+              ),
             ),
             const SizedBox(width: 8),
             AppButton(

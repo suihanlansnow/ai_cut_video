@@ -22,7 +22,12 @@ from pydantic import BaseModel, Field
 from . import media, understand
 from .config import load_config
 from .llm import LLMClient
-from .pipeline import run_pipeline
+from .pipeline import (
+    SEGMENT_MODE_LABELS,
+    TEMPLATE_LABELS,
+    run_pipeline,
+    run_pipeline_from_analysis,
+)
 from .store import (
     STAGE_KEYS,
     STAGE_LABELS,
@@ -83,6 +88,11 @@ LATENCY_GROUPS = {
     "timeline": ["timeline", "timeline_validate"],
     "render": ["render_clip", "render_assemble"],
 }
+
+# 复用素材已有分析结果出片时，这些阶段不用再跑（分段与理解直接取产物）
+ANALYSIS_STAGES = {"download", "probe", "audio", "scene", "asr", "segment", "describe"}
+# 只做分析时跳过的出片阶段
+EDIT_STAGES = {"outline", "timeline", "render"}
 
 ARTIFACT_DESC = {
     "input.json": "运行输入与配置快照",
@@ -216,13 +226,19 @@ def _prune_jobs() -> None:
 class JobRequest(BaseModel):
     url: Optional[str] = Field(None, description="远程视频直链")
     source: Optional[str] = Field(None, description="url 的等价字段")
-    instruction: str = Field("", description="用户剪辑意图")
+    source_id: Optional[str] = Field(None, description="复用素材库已有分析结果出片")
+    segment_indexes: Optional[List[int]] = Field(
+        None, description="参与出片的分段下标；为空表示使用全部分段"
+    )
+    instruction: str = Field("", description="用户剪辑意图（可选，模板已给出默认方向）")
     target_duration: Optional[float] = Field(None, description="目标时长（秒）")
     ratio: str = Field("9:16")
     must_include: List[str] = Field(default_factory=list)
     no_edit: bool = Field(False, description="仅分段+理解，不出成片")
     narration: bool = Field(False, description="生成旁白")
     source_type: Optional[str] = Field(None, description="url / local / dvd")
+    template: str = Field("auto", description="成片模板：talk/review/vlog/music/wedding/highlight/auto")
+    segment_mode: str = Field("auto", description="分段策略：auto/speech/visual")
 
 
 class SourceRequest(BaseModel):
@@ -285,6 +301,17 @@ def health() -> Dict[str, Any]:
 # ─────────────────────────── 素材 ───────────────────────────
 
 
+def _source_view(src: Dict[str, Any]) -> Dict[str, Any]:
+    """老素材没有记分析运行 ID 时补一次：界面据此判断能否直接出片。"""
+    if src.get("analysis_run_id"):
+        return src
+    found = _analysis_dir_for(src, _cfg)
+    if not found:
+        return src
+    patched = _store.source_patch(src["id"], {"analysis_run_id": found.name})
+    return patched or src
+
+
 @app.get("/sources")
 def list_sources(
     type: Optional[str] = None,
@@ -292,7 +319,7 @@ def list_sources(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ) -> List[Dict[str, Any]]:
-    return _store.sources(type, status, limit, offset)
+    return [_source_view(s) for s in _store.sources(type, status, limit, offset)]
 
 
 @app.get("/sources/{source_id}")
@@ -300,7 +327,7 @@ def get_source(source_id: str) -> Dict[str, Any]:
     src = _store.source_get(source_id)
     if not src:
         raise HTTPException(status_code=404, detail="素材不存在")
-    return src
+    return _source_view(src)
 
 
 @app.post("/sources", status_code=201)
@@ -388,10 +415,38 @@ def delete_segment(source_id: str, idx: int) -> None:
 
 @app.post("/jobs")
 def create_job(req: JobRequest) -> Dict[str, Any]:
-    source = (req.url or req.source or "").strip()
+    reuse: Optional[Dict[str, Any]] = None
+    src_type = req.source_type
+    if req.source_id:
+        # 复用模式：素材必须已经分析过，分段/描述/评分都以素材库为准
+        src = _store.source_get(req.source_id)
+        if not src:
+            raise HTTPException(status_code=404, detail="素材不存在")
+        analysis_dir = _analysis_dir_for(src, _cfg)
+        if analysis_dir is None:
+            raise HTTPException(
+                status_code=400,
+                detail=f"素材「{src.get('name')}」还没有分析结果，请先在素材详情执行「一键分析」",
+            )
+        seg_file = _read_json(analysis_dir / "segments.json") or {}
+        total = len(seg_file.get("segments") or [])
+        indexes = _resolve_segment_indexes(req.source_id, analysis_dir, req.segment_indexes)
+        if not indexes:
+            raise HTTPException(status_code=400, detail="没有选中任何分段，无法出片")
+        reuse = {
+            "source_path": str(src.get("path") or ""),
+            "analysis_dir": str(analysis_dir),
+            "analysis_run_id": analysis_dir.name,
+            "indexes": indexes,
+            "segments_total": total,
+        }
+        source = reuse["source_path"]
+        src_type = str(src.get("type") or "local")
+    else:
+        source = (req.url or req.source or "").strip()
     if not source:
         raise HTTPException(status_code=400, detail="url 不能为空")
-    if not _source_usable(source):
+    if reuse is None and not _source_usable(source):
         raise HTTPException(
             status_code=400,
             detail=(
@@ -401,12 +456,24 @@ def create_job(req: JobRequest) -> Dict[str, Any]:
         )
     ratio = _ratio_checked(req.ratio)
     job_id = new_run_id()
-    source_type = req.source_type or (
+    source_type = src_type or (
         "url" if source.startswith(("http://", "https://"))
         else "dvd" if ".vob" in source.lower()
         else "local"
     )
     target_s = int(float(req.target_duration)) if req.target_duration else 0
+    meta: Dict[str, Any] = {}
+    if req.must_include:
+        meta["必含"] = " / ".join(req.must_include)
+    if req.template and req.template != "auto":
+        meta["形式"] = TEMPLATE_LABELS.get(req.template, req.template)
+    if req.segment_mode and req.segment_mode != "auto":
+        meta["分段策略"] = SEGMENT_MODE_LABELS.get(req.segment_mode, req.segment_mode)
+    if reuse:
+        # 出片作业要写清「用哪个分析结果、用了多少段」，方便日志追溯
+        meta["复用分析"] = reuse["analysis_run_id"]
+        meta["选用分段"] = f"{len(reuse['indexes'])}/{reuse['segments_total']} 段"
+    skip = ANALYSIS_STAGES if reuse else (EDIT_STAGES if req.no_edit else set())
     job = {
         "id": job_id,
         "source": source,
@@ -422,7 +489,7 @@ def create_job(req: JobRequest) -> Dict[str, Any]:
         "current_stage": 0,
         "no_edit": req.no_edit,
         "narration": req.narration,
-        "meta": {"必含": " / ".join(req.must_include)} if req.must_include else {},
+        "meta": meta,
         "output": None,
         "timeline_total": 0,
         "descriptions": [],
@@ -435,7 +502,7 @@ def create_job(req: JobRequest) -> Dict[str, Any]:
         [
             {
                 "stage_key": key,
-                "status": "skip" if req.no_edit and key in {"outline", "timeline", "render"} else "pend",
+                "status": "skip" if key in skip else "pend",
                 "dur": None,
             }
             for key in STAGE_KEYS
@@ -450,11 +517,11 @@ def create_job(req: JobRequest) -> Dict[str, Any]:
             "error": None,
         }
     _prune_jobs()
-    _executor.submit(_run_job, job_id, req)
+    _executor.submit(_run_job, job_id, req, reuse)
     return {"job_id": job_id, "status": "queued"}
 
 
-def _run_job(job_id: str, req: JobRequest) -> None:
+def _run_job(job_id: str, req: JobRequest, reuse: Optional[Dict[str, Any]] = None) -> None:
     cfg = load_config()  # 配置接口修改后的值在下一次作业生效
 
     def progress(stage: str, payload: Dict[str, Any]) -> None:
@@ -470,18 +537,36 @@ def _run_job(job_id: str, req: JobRequest) -> None:
                 _jobs[job_id]["status"] = "running"
 
     try:
-        result = run_pipeline(
-            url=req.url or req.source or "",
-            instruction=req.instruction,
-            cfg=cfg,
-            target_s=req.target_duration,
-            ratio=req.ratio,
-            must_include=req.must_include,
-            run_id=job_id,
-            do_edit=not req.no_edit,
-            progress=progress,
-        )
-        _persist_success(job_id, result, cfg, req.no_edit)
+        if reuse:
+            result = run_pipeline_from_analysis(
+                source_path=reuse["source_path"],
+                analysis_dir=Path(reuse["analysis_dir"]),
+                cfg=cfg,
+                instruction=req.instruction,
+                target_s=req.target_duration,
+                ratio=req.ratio,
+                must_include=req.must_include,
+                run_id=job_id,
+                template=req.template,
+                segment_indexes=reuse["indexes"],
+                progress=progress,
+            )
+        else:
+            result = run_pipeline(
+                url=req.url or req.source or "",
+                instruction=req.instruction,
+                cfg=cfg,
+                target_s=req.target_duration,
+                ratio=req.ratio,
+                must_include=req.must_include,
+                run_id=job_id,
+                do_edit=not req.no_edit,
+                template=req.template,
+                segment_mode=req.segment_mode,
+                progress=progress,
+            )
+        skip = ANALYSIS_STAGES if reuse else (EDIT_STAGES if req.no_edit else set())
+        _persist_success(job_id, result, cfg, skip, sync_source=reuse is None)
         with _lock:
             _jobs[job_id].update({"status": "success", "run_id": result["run_id"]})
     except Exception as exc:  # noqa: BLE001
@@ -496,13 +581,103 @@ def _run_job(job_id: str, req: JobRequest) -> None:
             _jobs[job_id].update({"status": "failed", "error": meta["错误"]})
 
 
-def _persist_success(job_id: str, result: Dict[str, Any], cfg: Any, no_edit: bool) -> None:
+def _analysis_dir_for(src: Dict[str, Any], cfg: Any) -> Optional[Path]:
+    """定位素材的分析产物目录：优先用入库时记下的运行 ID，老数据按素材路径回扫。"""
+    runs = Path(cfg.runs_dir)
+    run_id = str(src.get("analysis_run_id") or "")
+    if run_id:
+        cand = runs / run_id
+        if (cand / "segments.json").exists():
+            return cand
+    if not runs.exists():
+        return None
+    path = str(src.get("path") or "")
+    best: Optional[tuple[float, Path]] = None
+    for d in runs.iterdir():
+        if not d.is_dir():
+            continue
+        seg = d / "segments.json"
+        if not seg.exists():
+            continue
+        inp = _read_json(d / "input.json") or {}
+        # 复用型运行的 segments.json 只是被选中的子集，不能反过来当初次分析
+        if "reuse" in inp:
+            continue
+        if path and str(inp.get("url") or "") == path:
+            manifest = _read_json(d / "manifest.json") or {}
+            if manifest.get("status") == "failed":
+                continue
+            stamp = seg.stat().st_mtime
+            if best is None or stamp > best[0]:
+                best = (stamp, d)
+    return best[1] if best else None
+
+
+def _label_span(label: str) -> Optional[tuple[float, float]]:
+    """解析 `00:36–01:12` 这类时间标签，返回（起点秒，终点秒）。"""
+    parts = [p.strip() for p in label.split("–") if p.strip()]
+    if len(parts) != 2:
+        return None
+    vals: List[float] = []
+    for text in parts:
+        bits = text.split(":")
+        if len(bits) != 2:
+            return None
+        try:
+            vals.append(float(bits[0]) * 60 + float(bits[1]))
+        except ValueError:
+            return None
+    return (vals[0], vals[1]) if vals[1] > vals[0] else None
+
+
+def _resolve_segment_indexes(
+    source_id: str, analysis_dir: Path, wanted: Optional[List[int]]
+) -> List[int]:
+    """把界面选中的分段映射成 segments.json 的下标。
+
+    素材详情里的人工合段 / 拆段会让库里 idx 与分析产物不再一一对应，
+    所以优先按时间重叠映射，映射不到时才退回按 idx 直取。
+    """
+    payload = _read_json(analysis_dir / "segments.json") or {}
+    segs = payload.get("segments") or []
+    total = len(segs)
+    if not total:
+        return []
+    if not wanted:
+        return list(range(total))
+    rows = {int(s["idx"]): s for s in _store.segments(source_id)}
+    picked: set[int] = set()
+    for raw in wanted:
+        idx = int(raw)
+        row = rows.get(idx) or {}
+        span = _label_span(str(row.get("time") or ""))
+        if not span:
+            if 0 <= idx < total:
+                picked.add(idx)
+            continue
+        a, b = span
+        for i, seg in enumerate(segs):
+            s0 = float(seg.get("start") or 0)
+            s1 = float(seg.get("end") or 0)
+            overlap = min(b, s1) - max(a, s0)
+            if overlap > 0 and overlap >= 0.5 * max(s1 - s0, 0.1):
+                picked.add(i)
+    return sorted(picked)
+
+
+def _persist_success(
+    job_id: str,
+    result: Dict[str, Any],
+    cfg: Any,
+    skip: set[str],
+    sync_source: bool = True,
+) -> None:
     run_dir = Path(result["run_dir"])
     latency = _read_json(run_dir / "latency.json") or {}
     descriptions = _client_descriptions(run_dir)
     timeline = _client_timeline(run_dir)
     trace = _client_trace(run_dir)
-    stages = _stages_from_latency(latency, no_edit)
+    stages = _stages_from_latency(latency, skip)
     total = round(sum(float(b.get("dur") or 0) for b in timeline), 3)
     current = _store.job_get(job_id) or {}
     meta = dict(current.get("meta") or {})
@@ -524,9 +699,97 @@ def _persist_success(job_id: str, result: Dict[str, Any], cfg: Any, no_edit: boo
     )
     _store.stages_replace(job_id, stages)
     _store.artifacts_replace(job_id, _client_artifacts(run_dir))
+    # 出片作业复用素材已有分段，不能再拿本次的过滤结果反写素材库
+    if sync_source:
+        _sync_source_segments(job_id, run_dir)
 
 
-def _stages_from_latency(latency: Dict[str, Any], no_edit: bool) -> List[Dict[str, Any]]:
+def _clock(sec: float) -> str:
+    total = int(round(sec))
+    return f"{total // 60:02d}:{total % 60:02d}"
+
+
+def _sync_source_segments(job_id: str, run_dir: Path) -> None:
+    """把本次分段与描述回写到素材库，素材详情页即可查看、打分与纠正。
+
+    素材级分段是同一份数据的唯一真源，作业只是触发分析，因此每次跑完都要覆盖。
+    """
+    job = _store.job_get(job_id) or {}
+    source_path = str(job.get("source") or "")
+    payload = _read_json(run_dir / "segments.json") or {}
+    items = payload.get("segments") or []
+    if not source_path or not items:
+        return
+    descs = {
+        d.get("segment_id"): d for d in (_read_json(run_dir / "descriptions.json") or [])
+    }
+    source = _store.source_by_path(source_path) or _store.source_upsert(
+        {
+            "id": f"src_{uuid.uuid4().hex[:10]}",
+            "name": Path(source_path.rstrip("/\\")).name or source_path,
+            "path": source_path,
+            "type": job.get("source_type") or "local",
+            "status": "pending",
+            "dur_label": "待探测",
+            "res": "待探测",
+            "fps": "—",
+            "size_label": "—",
+            "audio": "—",
+            "lang": "—",
+            "shots": 0,
+            "segments_total": 0,
+            "note": "自动分析中",
+            "created_at": now_label(),
+        }
+    )
+    # 人工打过的分要保留：按时间标签对齐，重跑分析不覆盖评分
+    ratings = {
+        s.get("time"): int(s.get("rating") or 0) for s in _store.segments(source["id"])
+    }
+    rows = []
+    for i, seg in enumerate(items):
+        start = float(seg.get("start") or 0)
+        end = float(seg.get("end") or 0)
+        label = f"{_clock(start)}–{_clock(end)}"
+        desc = descs.get(seg.get("segment_id")) or {}
+        keywords = [k for k in (desc.get("keywords") or []) if k]
+        roles = desc.get("narrative_roles") or []
+        rows.append(
+            {
+                "idx": i,
+                "time": label,
+                "dur": round(max(end - start, 0.0), 1),
+                "title": "·".join(keywords[:2]) or (" / ".join(roles[:1]) or "片段"),
+                "summary": desc.get("summary") or str(seg.get("text") or "")[:60],
+                "coverage": float(desc.get("coverage") or 0),
+                "roles": roles,
+                "signals": {},
+                "rating": ratings.get(label, 0),
+            }
+        )
+    _store.segments_replace(source["id"], rows)
+    probe = _read_json(run_dir / "probe.json") or {}
+    shots = _read_json(run_dir / "shots.json") or {}
+    duration = float(probe.get("duration") or 0)
+    _store.source_patch(
+        source["id"],
+        {
+            "status": "parsed",
+            "duration_s": duration,
+            "dur_label": _time_label(duration) if duration else "—",
+            "res": f"{probe.get('width')}×{probe.get('height')}" if probe.get("width") else "—",
+            "fps": probe.get("fps") or "—",
+            "shots": int(shots.get("cut_count") or 0),
+            "segments_total": len(rows),
+            "avg_seg": round(duration / len(rows), 1) if rows and duration else None,
+            "note": f"已分析：{payload.get('mode') or 'speech'} 分段 {len(rows)} 段",
+            # 记下这次分析产物所在的运行目录，出片时直接复用，不再重跑前 7 个阶段
+            "analysis_run_id": run_dir.name,
+        },
+    )
+
+
+def _stages_from_latency(latency: Dict[str, Any], skip: set[str]) -> List[Dict[str, Any]]:
     per_stage = {
         item.get("stage"): float(item.get("total_ms") or 0) / 1000
         for item in latency.get("stages") or []
@@ -534,7 +797,7 @@ def _stages_from_latency(latency: Dict[str, Any], no_edit: bool) -> List[Dict[st
     stages = []
     for key in STAGE_KEYS:
         dur = round(sum(per_stage.get(name, 0.0) for name in LATENCY_GROUPS.get(key, [key])), 2)
-        if no_edit and key in {"outline", "timeline", "render"}:
+        if key in skip:
             stages.append({"stage_key": key, "status": "skip", "dur": None})
         else:
             stages.append({"stage_key": key, "status": "done", "dur": dur or None})

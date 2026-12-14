@@ -22,7 +22,10 @@ import 'widgets/shell.dart';
 Widget buildRouteScreen(AppState s) {
   switch (s.route.view) {
     case 'new':
-      return NewJobScreen(key: ValueKey('new-${s.prefillPath}'), state: s);
+      return NewJobScreen(
+        key: ValueKey('new-${s.prefillSourceId ?? s.prefillPath ?? ''}'),
+        state: s,
+      );
     case 'media':
       final src = s.sourceById(s.route.id);
       if (src != null) return SourceDetailScreen(key: ValueKey(src.id), state: s, source: src);

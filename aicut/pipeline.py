@@ -46,6 +46,41 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _manifest_artifacts(run_dir: Path) -> list[dict[str, Any]]:
+    return sorted(
+        [
+            {
+                "name": p.name,
+                "path": str(p),
+                "bytes": p.stat().st_size,
+                "sha256": _sha256(p) if p.suffix in {".mp4", ".json"} else None,
+            }
+            for p in run_dir.iterdir()
+            if p.is_file()
+        ],
+        key=lambda x: x["name"],
+    )
+
+
+# 成片模板：固定几种常见形态，选定后即给出默认剪辑方向，用户不必再写自由描述
+TEMPLATES: dict[str, tuple[str, str]] = {
+    "talk": ("口播讲解", "按讲解逻辑梳理观点，保留论据与结论，段落衔接自然"),
+    "review": ("产品测评", "先给结论再给证据，每个卖点配一个对应画面，避免空镜堆叠"),
+    "vlog": ("Vlog 纪实", "按时间顺序串联事件，保留现场氛围与人物反应，允许自然瑕疵"),
+    "music": ("音乐卡点", "跟随音乐节拍切换，优先动作与情绪高点，不要解说"),
+    "wedding": ("婚礼纪事", "按流程推进（备婚 / 迎亲 / 仪式 / 喜宴），保留仪式关键镜头"),
+    "highlight": ("纯剪高光", "只保留信息密度最高或情绪最强的片段，去掉铺垫与重复"),
+}
+TEMPLATE_LABELS = {k: v[0] for k, v in TEMPLATES.items()}
+SEGMENT_MODE_LABELS = {"auto": "自动", "speech": "语音", "visual": "画面"}
+
 # 语音密度下限：低于阈值时素材相当于无音频（音乐、掌声为主的录像），改走视觉分支
 SPEECH_MIN_RATIO = 0.01
 SPEECH_MIN_CPM = 3.0
@@ -106,6 +141,69 @@ def _versions() -> dict[str, Any]:
     return v
 
 
+def _edit_stages(
+    *,
+    instruction: str,
+    target_s: float,
+    ratio: str,
+    must_include: list[str],
+    seg_dicts: list[dict[str, Any]],
+    descriptions: list[dict[str, Any]],
+    blocks: list[dict[str, Any]],
+    cfg: Config,
+    llm: LLMClient,
+    tracer: Tracer,
+    source_path: Path,
+    run_dir: Path,
+    work_dir: Path,
+    has_audio: bool,
+    notify: Callable[[str, dict[str, Any] | None], None],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """出片四阶段：主线 → 召回 → 时间轴 → 合成。
+
+    整片流程与「复用已分析素材」流程都从这里走，保证两条入口的剪辑逻辑一致。
+    """
+    # 7. 主线
+    notify("outline")
+    outline = edit.build_outline(
+        instruction, target_s, ratio, must_include, seg_dicts, descriptions, cfg, llm, tracer
+    )
+    _write_json(run_dir / "outline.json", outline)
+
+    # 8. 召回
+    notify("recall")
+    catalog = edit.build_block_catalog(seg_dicts, blocks, descriptions)
+    _write_json(run_dir / "blocks.json", catalog)
+    candidates = edit.recall_candidates(outline, catalog, cfg, tracer)
+    _write_json(
+        run_dir / "candidates.json",
+        {k: [c["block_id"] for c in v] for k, v in candidates.items()},
+    )
+
+    # 9. 时间轴
+    notify("timeline")
+    timeline = edit.build_timeline(
+        outline, candidates, target_s, ratio, must_include, cfg, llm, tracer, catalog
+    )
+    _write_json(run_dir / "timeline.json", timeline)
+    tracer.metric("timeline_items", len(timeline.get("timeline", [])))
+
+    # 10. 合成
+    notify("render")
+    render_meta = render.render(source_path, timeline, cfg, tracer, work_dir, has_audio)
+    output = Path(render_meta["output_path"])
+    final_path = run_dir / "output.mp4"
+    shutil.copy2(output, final_path)
+    render_meta["output_path"] = str(final_path)
+    render_meta["output_sha256"] = _sha256(final_path)
+    render_meta["actual_duration"] = render.probe_duration(final_path, cfg)
+    _write_json(run_dir / "render.json", render_meta)
+    tracer.artifact("output_video", final_path, bytes=render_meta["size"])
+    tracer.metric("output_duration", render_meta["actual_duration"])
+    return timeline, render_meta
+
+
+
 def run_pipeline(
     url: str,
     instruction: str,
@@ -115,6 +213,8 @@ def run_pipeline(
     must_include: list[str] | None = None,
     run_id: str | None = None,
     do_edit: bool = True,
+    template: str = "auto",
+    segment_mode: str = "auto",
     progress: Callable[[str, dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     cfg.ensure_dirs()
@@ -124,6 +224,10 @@ def run_pipeline(
     run_dir.mkdir(parents=True, exist_ok=True)
     target_s = float(target_s or cfg.edit.target_duration_s)
     must_include = must_include or []
+    # 模板给出默认剪辑方向，用户补充说明接在后面；两者都为空时保持原样
+    hint = TEMPLATES.get(template, ("", ""))[1]
+    if hint:
+        instruction = f"{hint}。{instruction}".strip("。 ") if instruction.strip() else hint
     # 输出画幅跟随请求比例，避免横屏素材被强塞进竖屏画布
     ratio_sizes = {
         "9:16": (1080, 1920),
@@ -145,6 +249,8 @@ def run_pipeline(
             "run_id": run_id,
             "url": url,
             "instruction": instruction,
+            "template": template,
+            "segment_mode": segment_mode,
             "target_duration_s": target_s,
             "ratio": ratio,
             "must_include": must_include,
@@ -251,10 +357,20 @@ def run_pipeline(
         _write_json(run_dir / "asr.json", asr)
 
         # 5. 分段：语音分支用句子块，视觉分支用镜头单元
-        mode = "speech" if has_audio else "visual"
+        segment_branch = "speech" if has_audio else "visual"
+        if segment_mode == "visual" and segment_branch != "visual":
+            tracer.log("segment_mode_forced", note="按请求强制使用画面分段")
+            segment_branch = "visual"
+        elif segment_mode == "speech" and segment_branch != "speech":
+            if asr.get("blocks"):
+                tracer.log("segment_mode_forced", note="按请求强制使用语音分段")
+                segment_branch = "speech"
+            else:
+                tracer.log("segment_mode_fallback", note="请求语音分段但无可用句块，仍走画面分段")
+        mode = segment_branch
         notify("segment", {"mode": mode})
         visual_meta: dict[str, Any] = {}
-        if has_audio:
+        if segment_branch == "speech":
             tracer.metric("blocks", len(asr["blocks"]))
             segs, scores = segment.segment_blocks(
                 asr["blocks"], shots, pauses, times, db, cfg.segment
@@ -337,43 +453,23 @@ def run_pipeline(
         tracer.metric("description_covered", covered)
 
         if do_edit:
-            # 7. 主线
-            notify("outline")
-            outline = edit.build_outline(
-                instruction, target_s, ratio, must_include, seg_dicts, descriptions, cfg, llm, tracer
+            timeline, render_meta = _edit_stages(
+                instruction=instruction,
+                target_s=target_s,
+                ratio=ratio,
+                must_include=must_include,
+                seg_dicts=seg_dicts,
+                descriptions=descriptions,
+                blocks=blocks,
+                cfg=cfg,
+                llm=llm,
+                tracer=tracer,
+                source_path=source_path,
+                run_dir=run_dir,
+                work_dir=work_dir,
+                has_audio=has_audio,
+                notify=notify,
             )
-            _write_json(run_dir / "outline.json", outline)
-
-            # 8. 召回
-            notify("recall")
-            catalog = edit.build_block_catalog(seg_dicts, blocks, descriptions)
-            _write_json(run_dir / "blocks.json", catalog)
-            candidates = edit.recall_candidates(outline, catalog, cfg, tracer)
-            _write_json(
-                run_dir / "candidates.json",
-                {k: [c["block_id"] for c in v] for k, v in candidates.items()},
-            )
-
-            # 9. 时间轴
-            notify("timeline")
-            timeline = edit.build_timeline(
-                outline, candidates, target_s, ratio, must_include, cfg, llm, tracer, catalog
-            )
-            _write_json(run_dir / "timeline.json", timeline)
-            tracer.metric("timeline_items", len(timeline.get("timeline", [])))
-
-            # 10. 合成
-            notify("render")
-            render_meta = render.render(source_path, timeline, cfg, tracer, work_dir, info["has_audio"])
-            output = Path(render_meta["output_path"])
-            final_path = run_dir / "output.mp4"
-            shutil.copy2(output, final_path)
-            render_meta["output_path"] = str(final_path)
-            render_meta["output_sha256"] = _sha256(final_path)
-            render_meta["actual_duration"] = render.probe_duration(final_path, cfg)
-            _write_json(run_dir / "render.json", render_meta)
-            tracer.artifact("output_video", final_path, bytes=render_meta["size"])
-            tracer.metric("output_duration", render_meta["actual_duration"])
         else:
             # 只做「拉取 + 分段 + 理解」，跳过主线/召回/时间轴/合成
             tracer.log("edit_skipped", note="仅分析模式")
@@ -397,19 +493,7 @@ def run_pipeline(
                 "target_duration_s": target_s,
                 "versions": _versions(),
                 "config": cfg.snapshot(),
-                "artifacts": sorted(
-                    [
-                        {
-                            "name": p.name,
-                            "path": str(p),
-                            "bytes": p.stat().st_size,
-                            "sha256": _sha256(p) if p.suffix in {".mp4", ".json"} else None,
-                        }
-                        for p in run_dir.iterdir()
-                        if p.is_file()
-                    ],
-                    key=lambda x: x["name"],
-                ),
+                "artifacts": _manifest_artifacts(run_dir),
                 "latency": latency,
             },
         )
@@ -419,6 +503,227 @@ def run_pipeline(
         "run_id": run_id,
         "run_dir": str(run_dir),
         "output_video": str(run_dir / "output.mp4") if do_edit else None,
+        "segments_path": str(run_dir / "segments.json"),
+        "descriptions_path": str(run_dir / "descriptions.json"),
+        "segments": len(descriptions),
+        "latency": latency,
+        "degraded": latency["degradations"],
+        "timeline_items": len(timeline.get("timeline", [])),
+        "actual_duration": render_meta.get("actual_duration"),
+    }
+
+
+def _synth_blocks(
+    seg_dicts: list[dict[str, Any]], shots: list[float]
+) -> list[dict[str, Any]]:
+    """复用分析结果时按分段合成可召回块。
+
+    整片流程里的块是 ASR 句块（1~3s）或视觉单元，复用流程没有这些原始块，
+    直接拿整段当块会超出主线给的时长过滤区间导致召回为空，所以按 6s 上限均分，
+    音画起止点仍严格落在段内，并同步改写 seg.block_ids 维持段-块对应关系。
+    """
+    blocks: list[dict[str, Any]] = []
+    for i, seg in enumerate(seg_dicts):
+        start = float(seg.get("start") or 0)
+        end = float(seg.get("end") or 0)
+        dur = max(end - start, 0.0)
+        text = str(seg.get("text") or "")
+        parts = max(1, int(round(dur / 6.0))) if dur > 6.0 else 1
+        step = dur / parts
+        ids: list[str] = []
+        for k in range(parts):
+            b0 = round(start + step * k, 3)
+            b1 = round(end if k == parts - 1 else start + step * (k + 1), 3)
+            block_id = f"segblk{i:04d}_{k:02d}"
+            ids.append(block_id)
+            blocks.append(
+                {
+                    "block_id": block_id,
+                    "start": b0,
+                    "end": b1,
+                    "duration": round(max(b1 - b0, 0.0), 3),
+                    "text": text,
+                    # 段首尾本身就是安全切点；_snap_cut_points 要求切点非空
+                    "cut_points": sorted([b0, b1, *[c for c in shots if b0 < c < b1]]),
+                }
+            )
+        seg["block_ids"] = ids
+    return blocks
+
+
+def run_pipeline_from_analysis(
+    source_path: str,
+    analysis_dir: Path,
+    cfg: Config,
+    instruction: str,
+    target_s: float | None = None,
+    ratio: str = "9:16",
+    must_include: list[str] | None = None,
+    run_id: str | None = None,
+    template: str = "auto",
+    segment_indexes: list[int] | None = None,
+    progress: Callable[[str, dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """复用素材已有的分析产物出片：跳过接入/探测/ASR/分段/理解，直接主线→合成。
+
+    只把用户选中的分段（segment_indexes 指向 segments.json 的下标）交给主线，
+    这样成片的提示词完全来自「已分析并可能被人工纠正过的分段描述」。
+    """
+    cfg.ensure_dirs()
+    run_id = run_id or new_run_id()
+    run_dir = cfg.runs_dir / run_id
+    work_dir = run_dir / "media"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    target_s = float(target_s or cfg.edit.target_duration_s)
+    must_include = must_include or []
+    hint = TEMPLATES.get(template, ("", ""))[1]
+    if hint:
+        instruction = f"{hint}。{instruction}".strip("。 ") if instruction.strip() else hint
+    ratio_sizes = {
+        "9:16": (1080, 1920),
+        "16:9": (1920, 1080),
+        "1:1": (1080, 1080),
+        "4:5": (1080, 1350),
+        "4:3": (1440, 1080),
+        "3:4": (1080, 1440),
+    }
+    if ratio in ratio_sizes:
+        cfg = replace(
+            cfg,
+            render=replace(
+                cfg.render, width=ratio_sizes[ratio][0], height=ratio_sizes[ratio][1]
+            ),
+        )
+
+    probe = _read_json(analysis_dir / "probe.json") or {}
+    shots_payload = _read_json(analysis_dir / "shots.json") or {}
+    shots = [float(c) for c in shots_payload.get("cuts") or []]
+    seg_payload = _read_json(analysis_dir / "segments.json") or {}
+    all_segs = seg_payload.get("segments") or []
+    all_descs = _read_json(analysis_dir / "descriptions.json") or []
+    if not all_segs:
+        raise ValueError("复用的分析运行缺少 segments.json，请先重新分析该素材")
+
+    order = (
+        list(range(len(all_segs)))
+        if not segment_indexes
+        else [i for i in segment_indexes if 0 <= i < len(all_segs)]
+    )
+    if not order:
+        raise ValueError("没有选中的分段，无法出片")
+    seg_dicts = [dict(all_segs[i]) for i in order]
+    wanted_ids = {s["segment_id"] for s in seg_dicts}
+    descriptions = [d for d in all_descs if d.get("segment_id") in wanted_ids]
+
+    # 复用分析保留的源文件：优先用分析运行里的 media/source.mp4，其次回落到素材原路径
+    media_src = analysis_dir / "media" / "source.mp4"
+    if not media_src.exists():
+        local = media.resolve_local_path(source_path)
+        if local is None:
+            raise ValueError(f"找不到可用的源视频：{source_path}")
+        media_src = Path(local)
+
+    # 视觉分支出片时源视频仍带音轨，但分段/描述来自画面，按无音轨合成更稳
+    has_audio = bool(probe.get("has_audio")) and seg_payload.get("mode") != "visual"
+
+    tracer = Tracer(run_id, run_dir)
+    llm = LLMClient(cfg.llm, tracer)
+    tracer.metric("target_duration_s", target_s)
+    tracer.metric("segments", len(seg_dicts))
+    _write_json(
+        run_dir / "input.json",
+        {
+            "run_id": run_id,
+            "url": source_path,
+            "instruction": instruction,
+            "template": template,
+            "segment_mode": seg_payload.get("mode") or "auto",
+            "target_duration_s": target_s,
+            "ratio": ratio,
+            "must_include": must_include,
+            "reuse": {
+                "analysis_run_id": analysis_dir.name,
+                "segments_total": len(all_segs),
+                "segments_used": len(seg_dicts),
+                "segment_indexes": order,
+            },
+            "config": cfg.snapshot(),
+        },
+    )
+    _write_json(run_dir / "probe.json", probe)
+    _write_json(run_dir / "shots.json", shots_payload)
+    _write_json(
+        run_dir / "segments.json",
+        {
+            "mode": seg_payload.get("mode"),
+            "count": len(seg_dicts),
+            "boundary_scores": [],
+            "segments": seg_dicts,
+        },
+    )
+    _write_json(run_dir / "descriptions.json", descriptions)
+
+    def notify(stage: str, payload: dict[str, Any] | None = None) -> None:
+        if progress:
+            progress(stage, payload or {})
+
+    status = "failed"
+    error: str | None = None
+    timeline: dict[str, Any] = {}
+    render_meta: dict[str, Any] = {}
+    try:
+        llm.available()
+        llm.unload(extra=[cfg.vision.vlm_model])
+        notify("llm_ready", {"available": llm.available(), "reuse": analysis_dir.name})
+        llm.warmup()
+
+        blocks = _synth_blocks(seg_dicts, shots)
+        timeline, render_meta = _edit_stages(
+            instruction=instruction,
+            target_s=target_s,
+            ratio=ratio,
+            must_include=must_include,
+            seg_dicts=seg_dicts,
+            descriptions=descriptions,
+            blocks=blocks,
+            cfg=cfg,
+            llm=llm,
+            tracer=tracer,
+            source_path=media_src,
+            run_dir=run_dir,
+            work_dir=work_dir,
+            has_audio=has_audio,
+            notify=notify,
+        )
+        status = "success"
+    except Exception as exc:  # noqa: BLE001
+        error = f"{type(exc).__name__}: {exc}"
+        tracer.log("pipeline_failed", error=error, trace=traceback.format_exc()[-1500:])
+        raise
+    finally:
+        latency = tracer.finish()
+        _write_json(
+            run_dir / "manifest.json",
+            {
+                "run_id": run_id,
+                "status": status,
+                "error": error,
+                "url": source_path,
+                "instruction": instruction,
+                "target_duration_s": target_s,
+                "reused_analysis": analysis_dir.name,
+                "versions": _versions(),
+                "config": cfg.snapshot(),
+                "artifacts": _manifest_artifacts(run_dir),
+                "latency": latency,
+            },
+        )
+        notify("done", {"status": status, "error": error})
+
+    return {
+        "run_id": run_id,
+        "run_dir": str(run_dir),
+        "output_video": str(run_dir / "output.mp4"),
         "segments_path": str(run_dir / "segments.json"),
         "descriptions_path": str(run_dir / "descriptions.json"),
         "segments": len(descriptions),

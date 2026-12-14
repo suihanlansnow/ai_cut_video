@@ -19,7 +19,7 @@ const navGroups = <(String, List<NavItemDef>)>[
     [
       NavItemDef('overview', '总览', Icons.grid_view_outlined),
       NavItemDef('media', '素材库', Icons.movie_outlined),
-      NavItemDef('new', '新建作业', Icons.add),
+      NavItemDef('new', '生成成片', Icons.play_circle_outline),
       NavItemDef('runs', '运行记录', Icons.list_alt_outlined),
       NavItemDef('stats', '性能统计', Icons.bar_chart),
     ]
@@ -38,7 +38,7 @@ const navGroups = <(String, List<NavItemDef>)>[
 
 const titles = <String, (String, String)>{
   'overview': ('总览', '工作台实时状态与作业动态'),
-  'new': ('新建作业', '输入素材与剪辑指令，提交一条混剪任务'),
+  'new': ('生成成片', '选素材、勾选参与分段后出片；分析结果可在素材详情查看与纠偏'),
   'media': ('素材库', '源视频管理与分段查看'),
   'runs': ('运行记录', '全部作业的历史与产物'),
   'stats': ('性能统计', '跨运行分阶段耗时 p50 / p95 / max'),
@@ -305,8 +305,8 @@ class _Topbar extends StatelessWidget {
         ),
         const SizedBox(width: 4),
         AppButton(
-          label: narrow ? '' : '新建作业',
-          icon: Icons.add,
+          label: narrow ? '' : '生成成片',
+          icon: Icons.play_circle_outline,
           onTap: () => state.nav('new'),
         ),
       ]),

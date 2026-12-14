@@ -105,7 +105,7 @@ SCHEMA = [
         duration_s REAL, dur_label TEXT, res TEXT, fps TEXT, size_label TEXT,
         audio TEXT, lang TEXT, status TEXT, shots INTEGER, segments_total INTEGER,
         avg_seg REAL, asr_words INTEGER, asr_blocks INTEGER, asr_rtf REAL,
-        note TEXT, created_at TEXT)""",
+        note TEXT, created_at TEXT, analysis_run_id TEXT)""",
     """CREATE TABLE IF NOT EXISTS segments(
         id INTEGER PRIMARY KEY AUTOINCREMENT, source_id TEXT, idx INTEGER,
         time_label TEXT, dur REAL, title TEXT, summary TEXT, coverage REAL,
@@ -142,6 +142,7 @@ SOURCE_COLUMNS = [
     "id", "name", "path", "type", "duration_s", "dur_label", "res", "fps",
     "size_label", "audio", "lang", "status", "shots", "segments_total",
     "avg_seg", "asr_words", "asr_blocks", "asr_rtf", "note", "created_at",
+    "analysis_run_id",
 ]
 
 
@@ -221,10 +222,13 @@ class Store:
 
     @staticmethod
     def _migrate(conn: sqlite3.Connection) -> None:
-        """给老库补新增字段：分段的人工评分是后加的。"""
+        """给老库补新增字段：分段人工评分、素材的分析产物指针都是后加的。"""
         cols = {row[1] for row in conn.execute("PRAGMA table_info(segments)")}
         if "rating" not in cols:
             conn.execute("ALTER TABLE segments ADD COLUMN rating INTEGER DEFAULT 0")
+        src_cols = {row[1] for row in conn.execute("PRAGMA table_info(sources)")}
+        if "analysis_run_id" not in src_cols:
+            conn.execute("ALTER TABLE sources ADD COLUMN analysis_run_id TEXT")
 
     def seed_defaults(self) -> None:
         """补齐默认配置行；已存在的 key 原样保留（客户端可能已改过值）。"""
@@ -257,6 +261,12 @@ class Store:
     def source_get(self, source_id: str) -> Optional[dict[str, Any]]:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM sources WHERE id = ?", (source_id,)).fetchone()
+            return dict(row) if row else None
+
+    def source_by_path(self, path: str) -> Optional[dict[str, Any]]:
+        """按素材地址找已入库记录，供跑完流水线后回写分段。"""
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM sources WHERE path = ? LIMIT 1", (path,)).fetchone()
             return dict(row) if row else None
 
     def source_upsert(self, data: dict[str, Any]) -> dict[str, Any]:

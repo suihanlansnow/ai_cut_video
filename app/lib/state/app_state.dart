@@ -32,6 +32,7 @@ class AppState extends ChangeNotifier {
   bool loading = true;
   String? fatal;
   String? prefillPath;
+  String? prefillSourceId;
 
   RouteState route = const RouteState('overview');
   List<SourceItem> sources = [];
@@ -195,8 +196,10 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void openInEditor(String path) {
-    prefillPath = path;
+  /// 从素材进入「生成成片」：带上素材 ID，出片时复用它的分析结果与分段。
+  void openInEditor(SourceItem source) {
+    prefillPath = source.path;
+    prefillSourceId = source.id;
     nav('new');
   }
 
@@ -219,6 +222,10 @@ class AppState extends ChangeNotifier {
     required List<String> mustInclude,
     required bool noEdit,
     required bool narration,
+    String template = 'auto',
+    String segmentMode = 'auto',
+    String? sourceId,
+    List<int>? segmentIndexes,
   }) async {
     Map<String, dynamic>? online;
     try {
@@ -230,6 +237,10 @@ class AppState extends ChangeNotifier {
         mustInclude: mustInclude,
         noEdit: noEdit,
         narration: narration,
+        template: template,
+        segmentMode: segmentMode,
+        sourceId: sourceId,
+        segmentIndexes: segmentIndexes,
       );
     } on ApiReject {
       // 服务端明确拒绝：抛给页面提示，不再生成幽灵作业
@@ -258,13 +269,16 @@ class AppState extends ChangeNotifier {
       meta: {
         if (mustInclude.isNotEmpty) '必含': mustInclude.join(' / '),
         if (narration) '旁白': 'edge-tts · 启用',
+        if (template != 'auto') '形式': _templateLabel(template),
+        if (segmentMode != 'auto') '分段策略': _segmentModeLabel(segmentMode),
         if (online == null) '模式': '本地记录（后端未连接）',
       },
       stages: [
         for (final s in kStages)
           StageItem(key: s.key, status: noEdit && _isEditStage(s.key) ? 'skip' : 'pend'),
       ],
-      artifacts: const [],
+      // 必须可增长：轮询合并后端产物时会原地 clear/addAll
+      artifacts: <ArtifactItem>[],
     );
     jobs.insert(0, job);
     if (online == null) {
@@ -281,6 +295,37 @@ class AppState extends ChangeNotifier {
   }
 
   bool _isEditStage(String key) => key == 'outline' || key == 'timeline' || key == 'render';
+
+  String _templateLabel(String key) =>
+      kTemplates.firstWhere((t) => t.key == key, orElse: () => kTemplates.first).label;
+
+  String _segmentModeLabel(String key) =>
+      kSegmentModes.firstWhere((m) => m.$1 == key, orElse: () => kSegmentModes.first).$2;
+
+  /// 素材级一键分析：只跑 探测 → ASR → 分段 → 理解，不需要任何剪辑意图。
+  /// 完成后分段会回写到素材库，可在素材详情查看、打分与纠正。
+  Future<String?> analyzeSource(SourceItem source, {String segmentMode = 'auto'}) async {
+    // 重新分析会整体换掉分段，先失效缓存，作业完成后 reload 会带回新数据
+    _segments.remove(source.id);
+    try {
+      return await submitJob(
+        source: source.path,
+        instruction: '',
+        targetDuration: 45,
+        ratio: '9:16',
+        mustInclude: const [],
+        noEdit: true,
+        narration: false,
+        segmentMode: segmentMode,
+      );
+    } on ApiReject catch (e) {
+      showToast('分析失败：${e.message}');
+      return null;
+    } catch (e) {
+      showToast('分析失败：$e');
+      return null;
+    }
+  }
 
   Future<void> addSource({
     required String name,
@@ -419,6 +464,7 @@ class AppState extends ChangeNotifier {
         .toList();
     if (pending.isEmpty) return;
     _syncing = true;
+    var refresh = false;
     try {
       var changed = false;
       for (final job in pending) {
@@ -428,12 +474,15 @@ class AppState extends ChangeNotifier {
         changed = true;
         if (job.status == 'completed' || job.status == 'failed') {
           await AppDb.saveJob(job);
+          // 分析完成会改写素材的分段与分析指针，整体重载一次
+          if (job.status == 'completed') refresh = true;
         }
       }
       if (changed && !_disposed) notifyListeners();
     } finally {
       _syncing = false;
     }
+    if (refresh && !_disposed) await reload();
   }
 
   /// 把 `/jobs/{id}` 快照合并进内存对象，返回是否有变化。

@@ -83,12 +83,21 @@ class AppDb {
     return databaseFactory.openDatabase(
       path,
       options: OpenDatabaseOptions(
-        version: 1,
+        version: 2,
         onCreate: _create,
+        onUpgrade: _upgrade,
         // 后端与客户端可能同时读写同一个库文件，WAL 降低互锁概率
         onConfigure: (db) => db.execute('PRAGMA journal_mode=WAL'),
       ),
     );
+  }
+
+  /// 老库补列：素材的分析产物指针（出片复用分析结果用）。
+  static Future<void> _upgrade(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion >= 2) return;
+    final cols = await db.rawQuery('PRAGMA table_info(sources)');
+    if (cols.any((c) => c['name'] == 'analysis_run_id')) return;
+    await db.execute('ALTER TABLE sources ADD COLUMN analysis_run_id TEXT');
   }
 
   static Future<void> _create(Database db, int version) async {
@@ -98,7 +107,7 @@ class AppDb {
         duration_s REAL, dur_label TEXT, res TEXT, fps TEXT, size_label TEXT,
         audio TEXT, lang TEXT, status TEXT, shots INTEGER, segments_total INTEGER,
         avg_seg REAL, asr_words INTEGER, asr_blocks INTEGER, asr_rtf REAL,
-        note TEXT, created_at TEXT
+        note TEXT, created_at TEXT, analysis_run_id TEXT
       )''');
     await db.execute('''
       CREATE TABLE segments(
@@ -142,7 +151,7 @@ class AppDb {
     databaseFactory = databaseFactoryFfi;
     _db = await databaseFactory.openDatabase(
       path,
-      options: OpenDatabaseOptions(version: 1, onCreate: _create),
+      options: OpenDatabaseOptions(version: 2, onCreate: _create, onUpgrade: _upgrade),
     );
     return _db!;
   }
