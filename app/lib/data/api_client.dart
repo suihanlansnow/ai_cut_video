@@ -3,6 +3,17 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
+/// 后端明确拒绝（4xx/5xx），带服务端 detail 文案，供界面直接展示。
+class ApiReject implements Exception {
+  ApiReject(this.status, this.message);
+
+  final int status;
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 /// FastAPI 作业服务客户端。后端不可达时全部返回 null，由 UI 走本地库。
 class AicutApi {
   AicutApi({this.base = 'http://127.0.0.1:8000'});
@@ -46,10 +57,73 @@ class AicutApi {
             }),
           )
           .timeout(const Duration(seconds: 8));
-      if (r.statusCode != 200 && r.statusCode != 201) return null;
+      if (r.statusCode == 200 || r.statusCode == 201) {
+        return (jsonDecode(r.body) as Map).cast<String, dynamic>();
+      }
+      // 服务端校验失败要如实告诉用户，不能退回本地记录装作成功
+      String detail = '提交被拒绝（HTTP ${r.statusCode}）';
+      try {
+        final body = jsonDecode(r.body);
+        if (body is Map && body['detail'] != null) detail = '${body['detail']}';
+      } catch (_) {}
+      throw ApiReject(r.statusCode, detail);
+    } on ApiReject {
+      rethrow;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 更新单个分段（评分 / 标题 / 摘要等）；失败或无产物时返回 null。
+  Future<Map<String, dynamic>?> patchSegment(
+    String sourceId,
+    int idx,
+    Map<String, Object?> fields,
+  ) async {
+    try {
+      final r = await http
+          .patch(
+            _u('/sources/$sourceId/segments/$idx'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode(fields),
+          )
+          .timeout(const Duration(seconds: 6));
+      if (r.statusCode != 200) return null;
       return (jsonDecode(r.body) as Map).cast<String, dynamic>();
     } catch (_) {
       return null;
+    }
+  }
+
+  /// 整表替换分段：合段、拆段、重排用它一次提交。
+  Future<List<dynamic>?> replaceSegments(
+    String sourceId,
+    List<Map<String, Object?>> items,
+  ) async {
+    try {
+      final r = await http
+          .put(
+            _u('/sources/$sourceId/segments'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode(items),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (r.statusCode != 200) return null;
+      return jsonDecode(r.body) as List<dynamic>;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 删除单个分段；成功返回 true。
+  Future<bool> deleteSegment(String sourceId, int idx) async {
+    try {
+      final r = await http
+          .delete(_u('/sources/$sourceId/segments/$idx'))
+          .timeout(const Duration(seconds: 6));
+      return r.statusCode == 204;
+    } catch (_) {
+      return false;
     }
   }
 

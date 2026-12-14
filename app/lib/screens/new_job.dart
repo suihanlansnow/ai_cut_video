@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../data/api_client.dart';
 import '../data/models.dart';
 import '../state/app_state.dart';
 import '../theme/tokens.dart';
@@ -25,6 +26,7 @@ class _NewJobScreenState extends State<NewJobScreen> {
   bool _narration = false;
   bool _touched = false;
   bool _submitting = false;
+  String? _error;
 
   @override
   void dispose() {
@@ -39,24 +41,35 @@ class _NewJobScreenState extends State<NewJobScreen> {
   bool get _errInst => _touched && _instruction.text.trim().isEmpty;
 
   Future<void> _submit() async {
-    setState(() => _touched = true);
+    setState(() {
+      _touched = true;
+      _error = null;
+    });
     if (_url.text.trim().isEmpty || _instruction.text.trim().isEmpty) return;
     setState(() => _submitting = true);
     final duration = int.tryParse(_duration.text.trim()) ?? 45;
-    await widget.state.submitJob(
-      source: _url.text.trim(),
-      instruction: _instruction.text.trim(),
-      targetDuration: duration.clamp(10, 900),
-      ratio: _ratio,
-      mustInclude: _must.text
-          .split(RegExp(r'[,，]'))
-          .map((e) => e.trim())
-          .where((e) => e.isNotEmpty)
-          .toList(),
-      noEdit: _noEdit,
-      narration: _narration,
-    );
-    if (mounted) setState(() => _submitting = false);
+    try {
+      await widget.state.submitJob(
+        source: _url.text.trim(),
+        instruction: _instruction.text.trim(),
+        targetDuration: duration.clamp(10, 900),
+        ratio: _ratio,
+        mustInclude: _must.text
+            .split(RegExp(r'[,，]'))
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty)
+            .toList(),
+        noEdit: _noEdit,
+        narration: _narration,
+      );
+    } on ApiReject catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } catch (e) {
+      if (mounted) setState(() => _error = '提交失败：$e');
+    } finally {
+      // 无论成败都要结束「提交中」，否则按钮永久禁用
+      if (mounted) setState(() => _submitting = false);
+    }
   }
 
   @override
@@ -154,6 +167,16 @@ class _NewJobScreenState extends State<NewJobScreen> {
               label: '生成旁白配音（edge-tts，可选）· 后端暂未启用，仅记录标记',
               onChanged: (v) => setState(() => _narration = v),
             ),
+            if (_error != null) ...[
+              const SizedBox(height: 12),
+              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Icon(Icons.error_outline, size: 14, color: T.danger),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(_error!, style: const TextStyle(fontSize: 12, color: T.danger)),
+                ),
+              ]),
+            ],
             const SizedBox(height: 14),
             Row(children: [
               AppButton(

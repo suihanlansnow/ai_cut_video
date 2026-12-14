@@ -240,6 +240,7 @@ class SegmentRequest(BaseModel):
     coverage: float = 0
     roles: List[str] = Field(default_factory=list)
     signals: Dict[str, float] = Field(default_factory=dict)
+    rating: int = 0
 
 
 class StageRequest(BaseModel):

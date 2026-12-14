@@ -104,7 +104,7 @@ class AppDb {
       CREATE TABLE segments(
         id INTEGER PRIMARY KEY AUTOINCREMENT, source_id TEXT, idx INTEGER,
         time_label TEXT, dur REAL, title TEXT, summary TEXT, coverage REAL,
-        roles TEXT, signals TEXT
+        roles TEXT, signals TEXT, rating INTEGER DEFAULT 0
       )''');
     await db.execute('''
       CREATE TABLE jobs(

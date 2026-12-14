@@ -109,7 +109,7 @@ SCHEMA = [
     """CREATE TABLE IF NOT EXISTS segments(
         id INTEGER PRIMARY KEY AUTOINCREMENT, source_id TEXT, idx INTEGER,
         time_label TEXT, dur REAL, title TEXT, summary TEXT, coverage REAL,
-        roles TEXT, signals TEXT)""",
+        roles TEXT, signals TEXT, rating INTEGER DEFAULT 0)""",
     """CREATE TABLE IF NOT EXISTS jobs(
         id TEXT PRIMARY KEY, source TEXT, source_type TEXT, instruction TEXT,
         status TEXT, target TEXT, target_duration_s INTEGER, ratio TEXT,
@@ -216,7 +216,15 @@ class Store:
         with self._lock, self._connect() as conn:
             for ddl in SCHEMA:
                 conn.execute(ddl)
+            self._migrate(conn)
         self.seed_defaults()
+
+    @staticmethod
+    def _migrate(conn: sqlite3.Connection) -> None:
+        """给老库补新增字段：分段的人工评分是后加的。"""
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(segments)")}
+        if "rating" not in cols:
+            conn.execute("ALTER TABLE segments ADD COLUMN rating INTEGER DEFAULT 0")
 
     def seed_defaults(self) -> None:
         """补齐默认配置行；已存在的 key 原样保留（客户端可能已改过值）。"""
@@ -299,12 +307,13 @@ class Store:
                 float(item.get("coverage") or 0),
                 _dump(item.get("roles") or []),
                 _dump(item.get("signals") or {}),
+                int(item.get("rating") or 0),
             ))
         with self._lock, self._connect() as conn:
             conn.execute("DELETE FROM segments WHERE source_id = ?", (source_id,))
             conn.executemany(
                 "INSERT INTO segments(source_id, idx, time_label, dur, title, summary,"
-                " coverage, roles, signals) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " coverage, roles, signals, rating) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 rows,
             )
         return self.segments(source_id)
@@ -316,7 +325,7 @@ class Store:
             )
             conn.execute(
                 "INSERT INTO segments(source_id, idx, time_label, dur, title, summary,"
-                " coverage, roles, signals) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " coverage, roles, signals, rating) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     source_id, idx,
                     item.get("time") or item.get("time_label") or "",
@@ -326,6 +335,7 @@ class Store:
                     float(item.get("coverage") or 0),
                     _dump(item.get("roles") or []),
                     _dump(item.get("signals") or {}),
+                    int(item.get("rating") or 0),
                 ),
             )
         found = [s for s in self.segments(source_id) if s["idx"] == idx]
@@ -335,7 +345,7 @@ class Store:
         mapping = {
             "time": "time_label", "time_label": "time_label", "dur": "dur",
             "title": "title", "summary": "summary", "coverage": "coverage",
-            "roles": "roles", "signals": "signals",
+            "roles": "roles", "signals": "signals", "rating": "rating",
         }
         sets, args = [], []
         for key, value in fields.items():

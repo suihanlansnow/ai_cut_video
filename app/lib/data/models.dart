@@ -109,6 +109,7 @@ class SegmentItem {
     required this.coverage,
     required this.roles,
     required this.signals,
+    this.rating = 0,
   });
 
   final String sourceId;
@@ -120,6 +121,7 @@ class SegmentItem {
   final double coverage;
   final List<String> roles;
   final Map<String, double> signals;
+  final int rating;
 
   Map<String, Object?> toMap() => {
         'source_id': sourceId,
@@ -131,6 +133,7 @@ class SegmentItem {
         'coverage': coverage,
         'roles': jsonEncode(roles),
         'signals': jsonEncode(signals),
+        'rating': rating,
       };
 
   static SegmentItem fromMap(Map<String, Object?> m) => SegmentItem(
@@ -144,6 +147,27 @@ class SegmentItem {
         roles: (jsonDecode(m['roles'] as String? ?? '[]') as List).cast<String>(),
         signals: (jsonDecode(m['signals'] as String? ?? '{}') as Map)
             .map((k, v) => MapEntry(k as String, (v as num).toDouble())),
+        rating: (m['rating'] as num?)?.toInt() ?? 0,
+      );
+
+  SegmentItem copyWith({
+    String? time,
+    double? dur,
+    String? title,
+    String? summary,
+    int? rating,
+  }) =>
+      SegmentItem(
+        sourceId: sourceId,
+        idx: idx,
+        time: time ?? this.time,
+        dur: dur ?? this.dur,
+        title: title ?? this.title,
+        summary: summary ?? this.summary,
+        coverage: coverage,
+        roles: roles,
+        signals: signals,
+        rating: rating ?? this.rating,
       );
 }
 

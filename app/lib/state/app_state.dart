@@ -125,6 +125,55 @@ class AppState extends ChangeNotifier {
     return list;
   }
 
+  /// 打分 / 改标题摘要：写回后端并失效缓存，界面重新拉取。
+  Future<bool> patchSegment(String sourceId, int idx, Map<String, Object?> fields) async {
+    final ok = await api.patchSegment(sourceId, idx, fields) != null;
+    if (!ok) {
+      showToast('改动未保存：后端不可达或分段不存在');
+      return false;
+    }
+    _segments.remove(sourceId);
+    notifyListeners();
+    return true;
+  }
+
+  Future<bool> deleteSegment(String sourceId, int idx) async {
+    final ok = await api.deleteSegment(sourceId, idx);
+    if (!ok) {
+      showToast('删除失败：后端不可达或分段不存在');
+      return false;
+    }
+    _segments.remove(sourceId);
+    notifyListeners();
+    return true;
+  }
+
+  /// 整表替换：合段、拆段、重排都走这里，一次提交保证 idx 连续。
+  Future<bool> replaceSegments(String sourceId, List<SegmentItem> items) async {
+    final payload = <Map<String, Object?>>[
+      for (var i = 0; i < items.length; i++)
+        {
+          'idx': i,
+          'time': items[i].time,
+          'dur': items[i].dur,
+          'title': items[i].title,
+          'summary': items[i].summary,
+          'coverage': items[i].coverage,
+          'roles': items[i].roles,
+          'signals': items[i].signals,
+          'rating': items[i].rating,
+        },
+    ];
+    final ok = await api.replaceSegments(sourceId, payload) != null;
+    if (!ok) {
+      showToast('保存失败：后端不可达');
+      return false;
+    }
+    _segments.remove(sourceId);
+    notifyListeners();
+    return true;
+  }
+
   Future<void> checkHealth() async {
     final h = await api.health();
     final wasOnline = apiOnline;
@@ -171,15 +220,23 @@ class AppState extends ChangeNotifier {
     required bool noEdit,
     required bool narration,
   }) async {
-    final online = await api.submitJob(
-      url: source,
-      instruction: instruction,
-      targetDuration: targetDuration,
-      ratio: ratio,
-      mustInclude: mustInclude,
-      noEdit: noEdit,
-      narration: narration,
-    );
+    Map<String, dynamic>? online;
+    try {
+      online = await api.submitJob(
+        url: source,
+        instruction: instruction,
+        targetDuration: targetDuration,
+        ratio: ratio,
+        mustInclude: mustInclude,
+        noEdit: noEdit,
+        narration: narration,
+      );
+    } on ApiReject {
+      // 服务端明确拒绝：抛给页面提示，不再生成幽灵作业
+      rethrow;
+    } catch (_) {
+      online = null;
+    }
 
     final id = (online?['job_id'] as String?) ??
         'run_${DateTime.now().millisecondsSinceEpoch}'.substring(0, 18);
