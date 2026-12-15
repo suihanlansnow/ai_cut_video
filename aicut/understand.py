@@ -14,7 +14,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from .config import Config
 from .llm import LLMClient, LLMUnavailable
@@ -187,8 +187,12 @@ def describe_segments(
     cfg: Config,
     llm: LLMClient,
     tracer: Tracer,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> list[dict[str, Any]]:
-    """并发逐段生成描述；超出预算或失败的段走规则兜底，保证任务可完成。"""
+    """并发逐段生成描述；超出预算或失败的段走规则兜底，保证任务可完成。
+
+    `on_progress(已完成段数, 总段数)` 每完成一段回报一次，供界面显示理解进度。
+    """
     total = len(segments)
     if total == 0:
         return []
@@ -248,6 +252,7 @@ def describe_segments(
 
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="desc") as pool:
             futures = {pool.submit(guarded, i): i for i in range(total)}
+            done = 0
             for fut in as_completed(futures):
                 idx = futures[fut]
                 try:
@@ -255,6 +260,9 @@ def describe_segments(
                 except Exception as exc:  # noqa: BLE001
                     tracer.degrade("describe", f"seg[{idx}] 异常走兜底：{exc}")
                     results[idx] = _fallback_description(segments[idx]).to_dict()
+                done += 1
+                if on_progress is not None:
+                    on_progress(done, total)
         sp.attrs["degraded"] = sum(1 for r in results if r and r.get("degraded"))
 
     for idx, item in enumerate(results):
@@ -981,6 +989,7 @@ def describe_visual_segments(
     cfg: Config,
     llm: LLMClient,
     tracer: Tracer,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> list[dict[str, Any]]:
     """无音轨素材的分段描述：有视觉大模型就走单帧描述，否则用画面文字/规则兜底。"""
     total = len(segments)
@@ -1070,6 +1079,7 @@ def describe_visual_segments(
 
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="vdesc") as pool:
             futures = {pool.submit(guarded, i): i for i in range(total)}
+            done = 0
             for fut in as_completed(futures):
                 idx = futures[fut]
                 try:
@@ -1079,6 +1089,9 @@ def describe_visual_segments(
                     results[idx] = _visual_rule_description(
                         segments[idx], idx, total, _visual_context(segments[idx])
                     ).to_dict()
+                done += 1
+                if on_progress is not None:
+                    on_progress(done, total)
         sp.attrs["degraded"] = sum(1 for r in results if r and r.get("degraded"))
         sp.attrs["vlm"] = vlm_on
 

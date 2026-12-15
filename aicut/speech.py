@@ -5,7 +5,7 @@ from __future__ import annotations
 import gc
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 
@@ -130,8 +130,17 @@ class ASREngine:
         )
         return language if score >= 1.0 else ""
 
-    def transcribe(self, samples: np.ndarray, sample_rate: int, tracer: Tracer) -> dict[str, Any]:
-        """词级转写 + 句块聚合。"""
+    def transcribe(
+        self,
+        samples: np.ndarray,
+        sample_rate: int,
+        tracer: Tracer,
+        on_progress: Callable[[float, float], None] | None = None,
+    ) -> dict[str, Any]:
+        """词级转写 + 句块聚合。
+
+        `on_progress(已处理秒, 总秒)` 每解出一段就回报一次，供界面显示识别进度。
+        """
         if samples.size == 0:
             return {"language": self.cfg.asr.language, "text": "", "blocks": [], "pause_count": 0}
         self.load(tracer)
@@ -156,6 +165,7 @@ class ASREngine:
                 condition_on_previous_text=False,
             )
             words: list[Word] = []
+            total_s = max(samples.size / sample_rate, 1e-6)
             for seg in segments:
                 for w in seg.words or []:
                     text = (w.word or "").strip()
@@ -164,6 +174,8 @@ class ASREngine:
                     words.append(
                         Word(start=float(w.start), end=float(w.end), text=text, prob=float(getattr(w, "probability", 1.0)))
                     )
+                if on_progress is not None:
+                    on_progress(min(float(seg.end), total_s), total_s)
             sp.attrs.update(
                 {
                     "words": len(words),

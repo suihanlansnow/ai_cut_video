@@ -22,6 +22,33 @@ class AicutApi {
 
   Uri _u(String path) => Uri.parse('$base$path');
 
+  /// 分段缩略图的直链（index 为空时是素材封面帧）。
+  String thumbUrl(String sourceId, {int? index}) =>
+      '$base/sources/$sourceId/thumb${index == null ? '' : '?index=$index'}';
+
+  /// 取预览文件路径：整片给原文件，分段由后端切出该段小视频。
+  Future<Map<String, dynamic>?> previewSource(String id, {int? index}) async {
+    try {
+      final r = await http
+          .get(_u('/sources/$id/preview${index == null ? '' : '?index=$index'}'))
+          // 首次预览要么切片、要么把非常规编码转成 H.264，给足时间
+          .timeout(const Duration(minutes: 10));
+      if (r.statusCode == 200) {
+        return (jsonDecode(r.body) as Map).cast<String, dynamic>();
+      }
+      String detail = '预览失败（HTTP ${r.statusCode}）';
+      try {
+        final body = jsonDecode(r.body);
+        if (body is Map && body['detail'] != null) detail = '${body['detail']}';
+      } catch (_) {}
+      throw ApiReject(r.statusCode, detail);
+    } on ApiReject {
+      rethrow;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<Map<String, dynamic>?> health() async {
     try {
       final r = await http.get(_u('/health')).timeout(const Duration(seconds: 3));

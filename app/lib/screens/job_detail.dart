@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../data/models.dart';
@@ -5,11 +7,65 @@ import '../state/app_state.dart';
 import '../theme/tokens.dart';
 import '../widgets/primitives.dart';
 
-class JobDetailScreen extends StatelessWidget {
+class JobDetailScreen extends StatefulWidget {
   const JobDetailScreen({super.key, required this.state, required this.job});
 
   final AppState state;
   final JobItem job;
+
+  @override
+  State<JobDetailScreen> createState() => _JobDetailScreenState();
+}
+
+class _JobDetailScreenState extends State<JobDetailScreen> {
+  Timer? _ticker;
+
+  JobItem get job => widget.job;
+  AppState get state => widget.state;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncTicker();
+  }
+
+  @override
+  void didUpdateWidget(covariant JobDetailScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncTicker();
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    super.dispose();
+  }
+
+  /// 运行期间每 200ms 重绘：阶段用时与识别进度连续走，不用等轮询
+  void _syncTicker() {
+    if (!job.isRunning) {
+      _ticker?.cancel();
+      _ticker = null;
+      return;
+    }
+    _ticker ??= Timer.periodic(const Duration(milliseconds: 200), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  /// 当前阶段已用时（优先后端给的开始时间，其次用久存的完成耗时）
+  double? _liveSeconds(StageItem st) {
+    if (st.dur != null) return st.dur;
+    if (st.status != 'run') return null;
+    final startedAt = job.stageStarted[st.key];
+    if (startedAt == null) return null;
+    return DateTime.now().difference(startedAt).inMilliseconds / 1000.0;
+  }
+
+  static String _clock(double seconds) {
+    final s = seconds.clamp(0, 86400).round();
+    return '${(s ~/ 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')}';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -78,7 +134,10 @@ class JobDetailScreen extends StatelessWidget {
             _meta('目标', job.target),
             _meta('素材类型', _typeLabel(job.sourceType)),
             _meta('创建时间', job.createdAt),
-            _meta('端到端', job.endToEnd != null ? '${fmtNum(job.endToEnd!)}s' : '—'),
+            if (job.isRunning)
+              _meta('已用时', _elapsedLabel())
+            else
+              _meta('端到端', job.endToEnd != null ? '${fmtNum(job.endToEnd!)}s' : '—'),
             _meta('降级', '${job.degradations}'),
             if (job.noEdit) _meta('模式', '仅分段 + 理解'),
             if (job.narration) _meta('旁白', 'edge-tts'),
@@ -119,6 +178,15 @@ class JobDetailScreen extends StatelessWidget {
         ]),
       );
 
+  /// 运行中的总耗时：按创建时间与当前时刻实时跳动
+  String _elapsedLabel() {
+    final created = DateTime.tryParse(job.createdAt.replaceFirst(' ', 'T'));
+    if (created == null) return '—';
+    final seconds = DateTime.now().difference(created).inMilliseconds / 1000.0;
+    if (seconds < 0) return '—';
+    return seconds < 60 ? '${seconds.toStringAsFixed(0)}s' : _clock(seconds);
+  }
+
   Widget _stageRow(StageDef def, StageItem st, bool last) {
     final (icon, color) = switch (st.status) {
       'done' => (Icons.check_circle, T.success),
@@ -127,11 +195,21 @@ class JobDetailScreen extends StatelessWidget {
       'skip' => (Icons.remove_circle_outline, T.faint),
       _ => (Icons.circle_outlined, T.faint),
     };
+    final running = st.status == 'run';
+    final liveS = _liveSeconds(st);
+    // 只有「正在跑的阶段」才展示逐段进度，切换阶段后自动消失
+    final pct = running && job.runningStage == st.key ? job.livePercent : null;
+    final elapsed = running && liveS != null ? liveS : 0.0;
+    final speed = pct != null && elapsed > 0.5 && job.liveDoneS != null
+        ? job.liveDoneS! / elapsed
+        : null;
+    final remainS = speed != null && speed > 0 && job.liveTotalS != null && job.liveDoneS != null
+        ? (job.liveTotalS! - job.liveDoneS!) / speed
+        : null;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       decoration: BoxDecoration(
-        color: st.status == 'run' ? T.infoSoft.withValues(alpha: 0.35) : Colors.transparent,
-        border: Border(
+        color: running ? T.infoSoft.withValues(alpha: 0.35) : Colors.transparent,        border: Border(
           bottom: BorderSide(color: last ? Colors.transparent : T.border.withValues(alpha: 0.7)),
         ),
       ),
@@ -149,21 +227,49 @@ class JobDetailScreen extends StatelessWidget {
             const SizedBox(height: 1),
             Text(def.desc,
                 style: const TextStyle(fontSize: 11, color: T.faint, height: 1.4)),
+            if (pct != null) ...[
+              const SizedBox(height: 6),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(999),
+                child: LinearProgressIndicator(
+                  value: pct.clamp(0.0, 1.0),
+                  minHeight: 4,
+                  backgroundColor: T.border,
+                  valueColor: const AlwaysStoppedAnimation(T.info),
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                [
+                  '${(pct * 100).clamp(0, 100).toStringAsFixed(0)}%',
+                  if (job.liveDoneCount != null && job.liveTotalCount != null)
+                    '${job.liveDoneCount}/${job.liveTotalCount} 段',
+                  if (speed != null) '实速 ${speed.toStringAsFixed(1)}×',
+                  if (remainS != null && remainS > 0) '剩余约 ${_clock(remainS)}',
+                ].join(' · '),
+                style: T.mono(size: 10.5, color: T.info),
+              ),
+            ],
           ]),
         ),
         const SizedBox(width: 10),
         SizedBox(
           width: 64,
           child: Text(
-            st.dur != null ? '${fmtNum(st.dur!)}s' : (st.status == 'run' ? '执行中' : '—'),
+            liveS != null
+                ? '${liveS.toStringAsFixed(1)}s'
+                : (running ? '执行中' : '—'),
             textAlign: TextAlign.right,
-            style: T.mono(size: 11.5, color: st.status == 'pend' ? T.faint : T.fg),
+            style: T.mono(
+              size: 11.5,
+              color: running ? T.info : (st.status == 'pend' ? T.faint : T.fg),
+            ),
           ),
         ),
         const SizedBox(width: 12),
         BudgetTrack(
-          ratio: st.dur != null ? (st.dur! / def.budget).clamp(0.01, 1.0) : 0.0,
-          over: st.dur != null && st.dur! > def.budget,
+          ratio: liveS != null ? (liveS / def.budget).clamp(0.01, 1.0) : 0.0,
+          over: liveS != null && liveS > def.budget,
           width: 96,
         ),
         const SizedBox(width: 8),

@@ -102,7 +102,8 @@ class AppState extends ChangeNotifier {
       unawaited(checkHealth());
       _healthTimer = Timer.periodic(const Duration(seconds: 12), (_) => checkHealth());
       // 对进行中的作业轮询 /jobs/{id}，把后端进度合并回内存与本地库
-      _syncTimer = Timer.periodic(const Duration(seconds: 4), (_) => _syncInflight());
+      // 2s 一次：阶段切换与识别进度跟得上，客户端本地再按 200ms 补跳动
+      _syncTimer = Timer.periodic(const Duration(seconds: 2), (_) => _syncInflight());
     } catch (e) {
       loading = false;
       fatal = '$e';
@@ -325,6 +326,37 @@ class AppState extends ChangeNotifier {
       showToast('分析失败：$e');
       return null;
     }
+  }
+
+  /// 取预览文件：index 为空是整片，给了分段序号则取后端切好的该段小片。
+  /// 失败时弹提示并返回 null，由界面决定是否打开应用内播放器。
+  Future<PreviewClip?> resolvePreview(SourceItem s, {int? index}) async {
+    // 首次预览某段要先切出该段小视频，给个提示免得看着没反应
+    if (index != null) showToast('正在切出第 ${index + 1} 段…');
+    Map<String, dynamic>? data;
+    try {
+      data = await api.previewSource(s.id, index: index);
+    } on ApiReject catch (e) {
+      showToast(e.message);
+      return null;
+    } catch (e) {
+      showToast('预览失败：$e');
+      return null;
+    }
+    if (data == null) {
+      showToast('预览失败：后端未连接');
+      return null;
+    }
+    final path = '${data['path'] ?? ''}';
+    if (path.isEmpty) {
+      showToast('预览失败：没有可播放的文件');
+      return null;
+    }
+    return PreviewClip(
+      path: path,
+      start: (data['start'] as num?)?.toDouble() ?? 0,
+      duration: (data['dur'] as num?)?.toDouble() ?? 0,
+    );
   }
 
   /// 上传本机文件：分块复制到 `work/uploads/`（可回报进度），再登记并解析基础信息。
@@ -629,6 +661,57 @@ class AppState extends ChangeNotifier {
         job.stages
           ..clear()
           ..addAll(next);
+        changed = true;
+      }
+    }
+
+    // 阶段开始时间：界面用它本地计时，不必等下一次轮询才更新
+    final started = m['stage_started'];
+    if (started is Map) {
+      final next = <String, DateTime>{
+        for (final e in started.entries)
+          if (e.value is num) '${e.key}': DateTime.fromMillisecondsSinceEpoch(
+            ((e.value as num) * 1000).round(),
+          ),
+      };
+      if (next.toString() != job.stageStarted.toString()) {
+        job.stageStarted = next;
+        changed = true;
+      }
+    }
+
+    // 当前阶段的逐段进度（语音识别等长阶段）
+    final running = m['running_stage'];
+    if (running != job.runningStage) {
+      job.runningStage = running is String ? running : null;
+      changed = true;
+    }
+    final progressList = m['progress'];
+    if (progressList is List) {
+      double? pct;
+      double? doneS;
+      double? totalS;
+      int? doneCount;
+      int? totalCount;
+      for (final item in progressList.reversed) {
+        if (item is! Map || item['progress'] == null) continue;
+        pct = (item['progress'] as num).toDouble();
+        doneS = (item['done_s'] as num?)?.toDouble();
+        totalS = (item['total_s'] as num?)?.toDouble();
+        doneCount = (item['done'] as num?)?.toInt();
+        totalCount = (item['total'] as num?)?.toInt();
+        break;
+      }
+      if (pct != job.livePercent ||
+          doneS != job.liveDoneS ||
+          totalS != job.liveTotalS ||
+          doneCount != job.liveDoneCount ||
+          totalCount != job.liveTotalCount) {
+        job.livePercent = pct;
+        job.liveDoneS = doneS;
+        job.liveTotalS = totalS;
+        job.liveDoneCount = doneCount;
+        job.liveTotalCount = totalCount;
         changed = true;
       }
     }

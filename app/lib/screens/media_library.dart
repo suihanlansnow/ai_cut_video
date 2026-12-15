@@ -6,6 +6,7 @@ import '../data/file_dialog.dart';
 import '../data/models.dart';
 import '../state/app_state.dart';
 import '../theme/tokens.dart';
+import '../widgets/player_dialog.dart';
 import '../widgets/primitives.dart';
 
 class MediaLibraryScreen extends StatelessWidget {
@@ -29,7 +30,7 @@ class MediaLibraryScreen extends StatelessWidget {
           spacing: 12,
           runSpacing: 12,
           children: [
-            for (final s in state.sources) SizedBox(width: w, child: _card(s)),
+            for (final s in state.sources) SizedBox(width: w, child: _card(context, s)),
           ],
         );
       }),
@@ -41,23 +42,43 @@ class MediaLibraryScreen extends StatelessWidget {
     ]);
   }
 
-  Widget _card(SourceItem s) => CardBox(
+  /// 素材封面：能取到首帧就显示画面，取不到（直链 / DVD）退回类型图标。
+  Widget _cover(BuildContext context, SourceItem s) => InkWell(
+        onTap: () => previewSourceInApp(context, state, s),
+        borderRadius: BorderRadius.circular(6),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(6),
+          child: SizedBox(
+            width: 56,
+            height: 32,
+            child: Stack(fit: StackFit.expand, children: [
+              Image.network(
+                state.api.thumbUrl(s.id),
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => Container(
+                  color: s.type == 'dvd' ? T.warnSoft : T.accentSoft,
+                  child: Icon(
+                    s.type == 'dvd' ? Icons.album_outlined : Icons.movie_outlined,
+                    size: 16,
+                    color: s.type == 'dvd' ? T.warn : T.accentStrong,
+                  ),
+                ),
+              ),
+              Container(
+                color: Colors.black12,
+                alignment: Alignment.center,
+                child: const Icon(Icons.play_arrow_rounded, size: 16, color: Colors.white),
+              ),
+            ]),
+          ),
+        ),
+      );
+
+  Widget _card(BuildContext context, SourceItem s) => CardBox(
         padding: const EdgeInsets.all(16),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
-            Container(
-              width: 32,
-              height: 32,
-              decoration: BoxDecoration(
-                color: s.type == 'dvd' ? T.warnSoft : T.accentSoft,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Icon(
-                s.type == 'dvd' ? Icons.album_outlined : Icons.movie_outlined,
-                size: 17,
-                color: s.type == 'dvd' ? T.warn : T.accentStrong,
-              ),
-            ),
+            _cover(context, s),
             const SizedBox(width: 10),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -92,6 +113,14 @@ class MediaLibraryScreen extends StatelessWidget {
               icon: Icons.auto_awesome_outlined,
               dense: true,
               onTap: () => state.analyzeSource(s),
+            ),
+            const SizedBox(width: 8),
+            AppButton(
+              label: '预览',
+              kind: 'secondary',
+              icon: Icons.play_circle_outline,
+              dense: true,
+              onTap: () => previewSourceInApp(context, state, s),
             ),
             const SizedBox(width: 8),
             AppButton(

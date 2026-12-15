@@ -7,6 +7,7 @@ import json
 import platform
 import shutil
 import sys
+import time
 import traceback
 from dataclasses import replace
 from pathlib import Path
@@ -328,8 +329,26 @@ def run_pipeline(
         if has_audio:
             notify("asr")
             asr_engine = speech.ASREngine(cfg)
+            # 识别进度按 2% / 1.5s 节流上报，避免逐句刷屏
+            last = {"pct": -1.0, "at": 0.0}
+
+            def _asr_progress(done_s: float, total_s: float) -> None:
+                pct = done_s / total_s if total_s > 0 else 0.0
+                now = time.perf_counter()
+                if pct - last["pct"] < 0.02 and now - last["at"] < 1.5:
+                    return
+                last["pct"], last["at"] = pct, now
+                notify(
+                    "asr",
+                    {
+                        "progress": round(pct, 3),
+                        "done_s": round(done_s, 1),
+                        "total_s": round(total_s, 1),
+                    },
+                )
+
             try:
-                asr = asr_engine.transcribe(samples, 16000, tracer)
+                asr = asr_engine.transcribe(samples, 16000, tracer, on_progress=_asr_progress)
             finally:
                 # 无论成功、无语音还是抛错，都把 ASR 显存还给 GPU，避免残留权重拖慢或 OOM 后续任务
                 asr_engine.unload()
@@ -427,8 +446,22 @@ def run_pipeline(
         notify("describe", {"segments": len(segs), "mode": mode})
         llm.warmup()
         seg_dicts = [s.to_dict() for s in segs]
+
+        def _describe_progress(done: int, total: int) -> None:
+            # 理解阶段按段回报，界面显示 x/y 与百分比
+            notify(
+                "describe",
+                {
+                    "progress": round(done / total, 3) if total else 1.0,
+                    "done": done,
+                    "total": total,
+                },
+            )
+
         if has_audio:
-            descriptions = understand.describe_segments(seg_dicts, cfg, llm, tracer)
+            descriptions = understand.describe_segments(
+                seg_dicts, cfg, llm, tracer, on_progress=_describe_progress
+            )
             # 覆盖率不达标的段做一次定向修复：避免「摘要是模型自己编的」却带着 degraded=False 进入下游
             low = [
                 d
@@ -447,7 +480,9 @@ def run_pipeline(
                     tracer.degrade("describe", f"{repair_stats['unfixed']} 段描述修复未达标")
         else:
             _attach_visual_context(seg_dicts, blocks)
-            descriptions = understand.describe_visual_segments(seg_dicts, cfg, llm, tracer)
+            descriptions = understand.describe_visual_segments(
+                seg_dicts, cfg, llm, tracer, on_progress=_describe_progress
+            )
         _write_json(run_dir / "descriptions.json", descriptions)
         covered = sum(1 for d in descriptions if d["coverage"] >= 0.5 and not d["degraded"])
         tracer.metric("description_covered", covered)

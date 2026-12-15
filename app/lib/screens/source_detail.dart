@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../data/models.dart';
 import '../state/app_state.dart';
 import '../theme/tokens.dart';
+import '../widgets/player_dialog.dart';
 import '../widgets/primitives.dart';
 import '../widgets/table.dart';
 
@@ -48,6 +49,14 @@ class _SourceDetailScreenState extends State<SourceDetailScreen> {
                 ),
               ]),
             ),
+            AppButton(
+              label: '预览原片',
+              kind: 'secondary',
+              dense: true,
+              icon: Icons.play_circle_outline,
+              onTap: () => previewSourceInApp(context, widget.state, s),
+            ),
+            const SizedBox(width: 8),
             AppButton(
               label: '用该素材出片',
               icon: Icons.add,
@@ -118,7 +127,7 @@ class _SourceDetailScreenState extends State<SourceDetailScreen> {
         ]),
       ),
       const SizedBox(height: 16),
-      SectionHead(
+      const SectionHead(
         title: '分段与理解',
         sub: '自动分段结果 · 点星标打分，右侧「更多」可改摘要 / 合段 / 拆分 / 删除',
       ),
@@ -138,13 +147,14 @@ class _SourceDetailScreenState extends State<SourceDetailScreen> {
               if (segs.isEmpty) return const EmptyState('该素材还没有分段记录');
               return DsTable(
                 cols: const [
+                  DsCol('预览', flex: 2),
                   DsCol('段', flex: 1),
                   DsCol('时间', flex: 2),
                   DsCol('时长', flex: 1, right: true),
                   DsCol('标题', flex: 2),
                   DsCol('理解摘要', flex: 5),
                   DsCol('角色', flex: 2),
-                  DsCol('信号', flex: 3),
+                  DsCol('信号', flex: 2),
                   DsCol('覆盖', flex: 1, right: true),
                   DsCol('评分', flex: 2),
                   DsCol('更多', flex: 1),
@@ -152,6 +162,7 @@ class _SourceDetailScreenState extends State<SourceDetailScreen> {
                 rows: [
                   for (final seg in segs)
                     [
+                      _segThumb(seg),
                       Mono(seg.idx.toString().padLeft(2, '0'), size: 11, color: T.faint),
                       Mono(seg.time, size: 11, color: T.muted),
                       Mono('${fmtNum(seg.dur)}s', size: 11),
@@ -174,6 +185,44 @@ class _SourceDetailScreenState extends State<SourceDetailScreen> {
       ),
     ]);
   }
+
+  /// 分段缩略图：点一下在应用内只放这一段，右侧信息就是该段的文字描述。
+  Widget _segThumb(SegmentItem seg) => Tooltip(
+        message: '预览这一段 ${seg.time}',
+        child: InkWell(
+          onTap: () => previewSourceInApp(
+            context,
+            widget.state,
+            widget.source,
+            index: seg.idx,
+            subtitle: '第 ${seg.idx + 1} 段 · ${seg.time}',
+          ),
+          borderRadius: BorderRadius.circular(4),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: SizedBox(
+              width: 56,
+              height: 32,
+              child: Stack(fit: StackFit.expand, children: [
+                Image.network(
+                  widget.state.api.thumbUrl(widget.source.id, index: seg.idx),
+                  fit: BoxFit.cover,
+                  // 切帧失败（直链 / DVD 分片）时退回占位图标，不影响其他信息
+                  errorBuilder: (_, __, ___) => Container(
+                    color: T.bg,
+                    child: const Icon(Icons.movie_outlined, size: 14, color: T.faint),
+                  ),
+                ),
+                Container(
+                  color: Colors.black26,
+                  alignment: Alignment.center,
+                  child: const Icon(Icons.play_arrow_rounded, size: 16, color: Colors.white),
+                ),
+              ]),
+            ),
+          ),
+        ),
+      );
 
   /// 五颗星打分：再点当前分值可清零。
   Widget _stars(SegmentItem seg) => Row(

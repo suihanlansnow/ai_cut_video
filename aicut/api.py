@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import subprocess
 import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -198,7 +201,10 @@ def _job_view(job_id: str, with_children: bool = True) -> Optional[Dict[str, Any
     with _lock:
         memory = _jobs.get(job_id)
     if memory:
-        job["progress"] = memory.get("progress", [])
+        # 逐阶段进度只给最近若干条：ASR 这类长阶段会持续上报
+        job["progress"] = memory.get("progress", [])[-40:]
+        job["stage_started"] = memory.get("stage_started", {})
+        job["running_stage"] = memory.get("running_stage")
     return job
 
 
@@ -420,6 +426,227 @@ def probe_source(source_id: str) -> Dict[str, Any]:
     return _basic_info(source_id, local) or src
 
 
+def _source_local(src: Dict[str, Any]) -> Optional[Path]:
+    return media.resolve_local_path(str(src.get("path") or ""))
+
+
+def _span_of(label: str) -> Optional[tuple[float, float]]:
+    """解析分段的时间标签 `00:36–01:12`，取出（起点秒，终点秒）。"""
+    parts = re.split(r"[–\-~—]", str(label or ""))
+    if len(parts) != 2:
+        return None
+    try:
+        def sec(x: str) -> float:
+            m, s = x.strip().split(":")
+            return float(m) * 60 + float(s)
+
+        a, b = sec(parts[0]), sec(parts[1])
+    except (ValueError, TypeError):
+        return None
+    return (a, b) if b > a else None
+
+
+def _segment_span(src: Dict[str, Any], index: int) -> Optional[tuple[float, float]]:
+    for seg in _store.segments(str(src["id"])):
+        if int(seg.get("idx", -1)) == index:
+            span = _span_of(str(seg.get("time") or ""))
+            if span:
+                return span
+            start = _sec_of_label(str(seg.get("time") or ""))
+            if start is not None:
+                return (start, start + float(seg.get("dur") or 0))
+    return None
+
+
+def _sec_of_label(label: str) -> Optional[float]:
+    span = _span_of(label)
+    return span[0] if span else None
+
+
+# 系统（Media Foundation）自带解码器的编码；其余编码内嵌播放器只有声音没画面
+PLAYABLE_CODECS = {"h264", "avc1"}
+
+
+def _video_codec(path: Path) -> str:
+    out = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=codec_name",
+            "-of",
+            "default=nw=1:nk=1",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    return (out.stdout or "").strip().lower()
+
+
+def _playable_copy(path: Path, source_id: str, tag: str) -> Path:
+    """把系统解不了的编码转成 H.264，转好的副本按需缓存，避免每次预览都重转。"""
+    codec = _video_codec(path)
+    if codec == "" or codec in PLAYABLE_CODECS:
+        return path
+    dest = Path(_cfg.work_dir) / "previews" / source_id / f"play_{tag}.mp4"
+    if dest.exists() and dest.stat().st_mtime >= path.stat().st_mtime:
+        return dest
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-v",
+        "error",
+        "-i",
+        str(path),
+        "-vf",
+        "scale=1280:-2",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "24",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        str(dest),
+    ]
+    out = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+    if out.returncode != 0 or not dest.exists():
+        raise HTTPException(status_code=500, detail=f"转为可播放格式失败：{out.stderr[-200:]}")
+    return dest
+
+
+@app.get("/sources/{source_id}/thumb")
+def source_thumb(source_id: str, index: Optional[int] = None) -> FileResponse:
+    """分段缩略图（index 为空时取封面帧），生成后缓存，供列表直接显示。"""
+    src = _store.source_get(source_id)
+    if not src:
+        raise HTTPException(status_code=404, detail="素材不存在")
+    local = _source_local(src)
+    if local is None:
+        raise HTTPException(status_code=404, detail="素材不是本机文件，无法取帧")
+    key = f"cover" if index is None else f"seg_{index}"
+    dest = Path(_cfg.work_dir) / "thumbs" / source_id / f"{key}.jpg"
+    if not dest.exists():
+        if index is None:
+            at = min(float(src.get("duration_s") or 0) * 0.1, 5.0)
+        else:
+            span = _segment_span(src, index)
+            if span is None:
+                raise HTTPException(status_code=404, detail="分段不存在")
+            at = (span[0] + span[1]) / 2
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-ss",
+            f"{max(at, 0):.2f}",
+            "-i",
+            str(local),
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=360:-2",
+            "-q:v",
+            "4",
+            str(dest),
+        ]
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        if out.returncode != 0 or not dest.exists():
+            raise HTTPException(status_code=500, detail=f"取帧失败：{out.stderr[-200:]}")
+    return FileResponse(dest, media_type="image/jpeg")
+
+
+@app.get("/sources/{source_id}/preview")
+def source_preview(source_id: str, index: Optional[int] = None) -> Dict[str, Any]:
+    """返回可供应用内播放的本地文件：整片给源文件，分段给切好的小片子。
+
+    系统（Media Foundation）解不了的编码（HEVC / AV1 等）会先转出一份 H.264 副本，
+    否则客户端内嵌播放器只有声音没有画面。
+    """
+    src = _store.source_get(source_id)
+    if not src:
+        raise HTTPException(status_code=404, detail="素材不存在")
+    local = _source_local(src)
+    if local is None:
+        # 有些记录是「本地」素材但文件已被移走 / 删除，这和直链、DVD 分片不是一回事
+        if str(src.get("type") or "") == "local":
+            raise HTTPException(
+                status_code=400,
+                detail=f"源文件不存在：{src.get('path')}（可能已被移动或删除，请重新上传或移除该素材）",
+            )
+        raise HTTPException(
+            status_code=400, detail="该素材不是本机文件（直链 / DVD 分片），暂不能预览"
+        )
+    if index is None:
+        playable = _playable_copy(local, source_id, "full")
+        return {"path": str(playable.resolve()), "start": 0.0, "dur": float(src.get("duration_s") or 0)}
+    span = _segment_span(src, index)
+    if span is None:
+        raise HTTPException(status_code=404, detail="分段不存在")
+    start, end = span
+    dest = Path(_cfg.work_dir) / "previews" / source_id / f"seg_{index}_{start:.0f}-{end:.0f}.mp4"
+    if not dest.exists():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-ss",
+            f"{start:.2f}",
+            "-t",
+            f"{max(end - start, 0.4):.2f}",
+            "-i",
+            str(local),
+            "-c",
+            "copy",
+            "-avoid_negative_ts",
+            "make_zero",
+            str(dest),
+        ]
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        if out.returncode != 0 or not dest.exists():
+            # 关键帧不连续时 copy 会失败，退回重新编码保证一定能预览
+            fix = [
+                "ffmpeg",
+                "-y",
+                "-v",
+                "error",
+                "-ss",
+                f"{start:.2f}",
+                "-t",
+                f"{max(end - start, 0.4):.2f}",
+                "-i",
+                str(local),
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "23",
+                "-c:a",
+                "aac",
+                str(dest),
+            ]
+            out2 = subprocess.run(fix, capture_output=True, text=True, timeout=600)
+            if out2.returncode != 0 or not dest.exists():
+                raise HTTPException(status_code=500, detail=f"切片失败：{out2.stderr[-200:]}")
+    playable = _playable_copy(dest, source_id, f"seg_{index}")
+    # 必须给绝对路径：客户端拿去交给内嵌播放器，相对路径会按客户端进程的工作目录解析而找不到文件
+    return {"path": str(playable.resolve()), "start": start, "dur": end - start}
+
+
 @app.patch("/sources/{source_id}")
 def patch_source(source_id: str, fields: Dict[str, Any]) -> Dict[str, Any]:
     updated = _store.source_patch(source_id, fields)
@@ -584,6 +811,8 @@ def create_job(req: JobRequest) -> Dict[str, Any]:
             "status": "queued",
             "run_id": job_id,
             "progress": [],
+            "stage_started": {},
+            "running_stage": None,
             "error": None,
         }
     _prune_jobs()
@@ -596,15 +825,30 @@ def _run_job(job_id: str, req: JobRequest, reuse: Optional[Dict[str, Any]] = Non
 
     def progress(stage: str, payload: Dict[str, Any]) -> None:
         key = NOTIFY_STAGE.get(stage)
-        if key:
+        switched = False
+        finished: Optional[tuple[str, float]] = None
+        with _lock:
+            mem = _jobs[job_id]
+            if key and mem.get("running_stage") != key:
+                # 换阶段：先把上一阶段的实测耗时落到库里，界面就不必等作业结束才显示
+                prev = mem.get("running_stage")
+                prev_start = (mem.get("stage_started") or {}).get(prev or "")
+                if prev and prev_start:
+                    finished = (prev, round(time.time() - prev_start, 2))
+                mem["running_stage"] = key
+                mem["stage_started"] = {key: time.time()}
+                mem["progress"] = []
+                switched = True
+            mem["progress"].append({"stage": stage, "ts": round(time.time(), 3), **payload})
+            if stage != "done":
+                mem["status"] = "running"
+        if finished:
+            _store.stage_set(job_id, finished[0], "done", finished[1])
+        if key and switched:
             _store.stages_advance(job_id, key)
             _store.job_patch(
                 job_id, {"status": "running", "current_stage": STAGE_KEYS.index(key)}
             )
-        with _lock:
-            _jobs[job_id]["progress"].append({"stage": stage, **payload})
-            if stage != "done":
-                _jobs[job_id]["status"] = "running"
 
     try:
         if reuse:

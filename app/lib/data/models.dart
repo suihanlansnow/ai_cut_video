@@ -368,7 +368,22 @@ class JobItem {
   final List<TimelineBlock> timeline;
   final List<TraceSpanItem> trace;
 
+  /// 运行中的阶段开始时间（由后端给出，用于界面实时计时）。
+  Map<String, DateTime> stageStarted = {};
+
+  /// 后端上报的当前阶段与逐段进度（如语音识别 42%）。
+  String? runningStage;
+  double? livePercent;
+  double? liveDoneS;
+  double? liveTotalS;
+
+  /// 分段理解这类「按段推进」的阶段：已完成段数与总段数
+  int? liveDoneCount;
+  int? liveTotalCount;
+
   bool get isDone => status == 'completed';
+
+  bool get isRunning => status == 'running' || status == 'queued';
 
   Map<String, Object?> toMap() => {
         'id': id,
@@ -490,6 +505,15 @@ class JobTemplate {
   final String key;
   final String label;
   final String hint;
+}
+
+/// 预览用的可播放文件：整片是原文件，分段是后端切好的小片。
+class PreviewClip {
+  const PreviewClip({required this.path, this.start = 0, this.duration = 0});
+
+  final String path;
+  final double start;
+  final double duration;
 }
 
 const kTemplates = [
